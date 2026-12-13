@@ -1,0 +1,216 @@
+#pragma once
+
+namespace ec {
+
+enum class Lang {
+    Vi,
+    En,
+};
+
+// All user-facing strings. `%` placeholders are fed through FormatString().
+struct Strings {
+    const wchar_t* subtitle;
+    const wchar_t* tabRecord;
+    const wchar_t* tabSettings;
+    const wchar_t* sourceScreen;
+    const wchar_t* sourceWindow;
+    const wchar_t* monitorsFmt;
+    const wchar_t* windowsFmt;
+    const wchar_t* noMonitors;
+    const wchar_t* noWindows;
+    const wchar_t* noWindowsHint;
+    const wchar_t* refresh;
+    const wchar_t* audio;
+    const wchar_t* audioApp;
+    const wchar_t* audioSystem;
+    const wchar_t* audioNone;
+    const wchar_t* audioHintScreen;
+    const wchar_t* audioHintWindow;
+    const wchar_t* ready;
+    const wchar_t* starting;
+    const wchar_t* recording;
+    const wchar_t* paused;
+    const wchar_t* start;
+    const wchar_t* startingButton;
+    const wchar_t* stop;
+    const wchar_t* openFolder;
+    const wchar_t* savedFmt;
+    const wchar_t* hintIdle;
+    const wchar_t* sectionAppearance;
+    const wchar_t* theme;
+    const wchar_t* themeSystem;
+    const wchar_t* themeLight;
+    const wchar_t* themeDark;
+    const wchar_t* language;
+    const wchar_t* languageVi;
+    const wchar_t* languageEn;
+    const wchar_t* sectionRecording;
+    const wchar_t* frameRate;
+    const wchar_t* quality;
+    const wchar_t* qualityStandard;
+    const wchar_t* qualityHigh;
+    const wchar_t* saveFolder;
+    const wchar_t* change;
+    const wchar_t* minimizeOnStart;
+    const wchar_t* minimizeHint;
+    const wchar_t* sectionAbout;
+    const wchar_t* versionFmt;
+    const wchar_t* hotkeyInfo;
+    const wchar_t* openLog;
+    const wchar_t* done;
+    const wchar_t* targetFmt;
+    const wchar_t* noTarget;
+    const wchar_t* primaryMonitor;
+    const wchar_t* rec;
+    const wchar_t* pausedShort;
+    const wchar_t* errNoWindow;
+    const wchar_t* errNoScreen;
+    const wchar_t* errFolderFmt;
+    const wchar_t* errStart;
+    const wchar_t* errClosed;
+    const wchar_t* errCapture;
+    const wchar_t* confirmStop;
+    const wchar_t* folderPicker;
+    const wchar_t* logMissing;
+    const wchar_t* windowClosedTitle;
+};
+
+inline const Strings kStringsVi = {
+    L"Quay màn hình và âm thanh ứng dụng",
+    L"Quay",
+    L"Cài đặt",
+    L"Toàn bộ màn hình",
+    L"Cửa sổ ứng dụng",
+    L"Màn hình  ·  %d",
+    L"Cửa sổ đang mở  ·  %d",
+    L"Không tìm thấy màn hình",
+    L"Không có cửa sổ nào đang mở",
+    L"Mở ứng dụng bạn muốn quay rồi bấm Làm mới.",
+    L"Làm mới",
+    L"Âm thanh",
+    L"Tiếng ứng dụng",
+    L"Toàn hệ thống",
+    L"Tắt",
+    L"Dùng âm thanh của thiết bị phát",
+    L"Thu riêng tiếng của ứng dụng, kể cả khi đã tắt âm lượng tổng",
+    L"Sẵn sàng",
+    L"Đang bắt đầu…",
+    L"Đang quay",
+    L"Tạm dừng",
+    L"Bắt đầu quay",
+    L"Đang bắt đầu…",
+    L"Dừng quay",
+    L"Mở thư mục",
+    L"Đã lưu  ·  %s",
+    L"Chọn nguồn rồi nhấn Bắt đầu quay (F9)",
+    L"Giao diện",
+    L"Chủ đề",
+    L"Hệ thống",
+    L"Sáng",
+    L"Tối",
+    L"Ngôn ngữ",
+    L"Tiếng Việt",
+    L"English",
+    L"Ghi hình",
+    L"Tốc độ khung hình",
+    L"Chất lượng",
+    L"Chuẩn",
+    L"Cao",
+    L"Thư mục lưu",
+    L"Thay đổi",
+    L"Thu nhỏ khi bắt đầu quay",
+    L"Hiện thanh điều khiển nhỏ để tạm dừng, tiếp tục hoặc dừng.",
+    L"Giới thiệu",
+    L"EasyCapture %s",
+    L"F9 quay / dừng  ·  F8 tạm dừng / tiếp tục",
+    L"Mở tệp log",
+    L"Xong",
+    L"%u × %u  ·  ~%u Mbps",
+    L"Chưa chọn nguồn",
+    L"Màn hình chính",
+    L"REC",
+    L"TẠM DỪNG",
+    L"Hãy chọn một cửa sổ ứng dụng trong danh sách.",
+    L"Không tìm thấy màn hình để quay.",
+    L"Không ghi được vào thư mục lưu:\n%s\n\nHãy chọn thư mục khác trong Cài đặt.",
+    L"Không thể bắt đầu quay.",
+    L"Cửa sổ đang quay đã đóng nên quá trình quay dừng lại.\nVideo đã được lưu.",
+    L"Quá trình quay bị dừng do lỗi.",
+    L"Đang quay. Dừng và lưu video?",
+    L"Chọn thư mục lưu video",
+    L"Chưa có tệp log.",
+    L"EasyCapture",
+};
+
+inline const Strings kStringsEn = {
+    L"Screen and app audio recorder",
+    L"Record",
+    L"Settings",
+    L"Full screen",
+    L"App window",
+    L"Displays  ·  %d",
+    L"Open windows  ·  %d",
+    L"No display found",
+    L"No open windows",
+    L"Open the app you want to record, then press Refresh.",
+    L"Refresh",
+    L"Audio",
+    L"App audio",
+    L"System audio",
+    L"Off",
+    L"Uses the playback device audio",
+    L"Records only the app audio, even when the master volume is muted",
+    L"Ready",
+    L"Starting…",
+    L"Recording",
+    L"Paused",
+    L"Start recording",
+    L"Starting…",
+    L"Stop recording",
+    L"Open folder",
+    L"Saved  ·  %s",
+    L"Pick a source, then press Start recording (F9)",
+    L"Appearance",
+    L"Theme",
+    L"System",
+    L"Light",
+    L"Dark",
+    L"Language",
+    L"Tiếng Việt",
+    L"English",
+    L"Recording",
+    L"Frame rate",
+    L"Quality",
+    L"Standard",
+    L"High",
+    L"Save folder",
+    L"Change",
+    L"Minimize when recording starts",
+    L"Shows a small control bar to pause, resume or stop.",
+    L"About",
+    L"EasyCapture %s",
+    L"F9 start / stop  ·  F8 pause / resume",
+    L"Open log",
+    L"Done",
+    L"%u × %u  ·  ~%u Mbps",
+    L"No source selected",
+    L"Primary display",
+    L"REC",
+    L"PAUSED",
+    L"Pick an app window from the list.",
+    L"No display available to record.",
+    L"Can't write to the save folder:\n%s\n\nChoose another folder in Settings.",
+    L"Could not start recording.",
+    L"The recorded window closed, so recording stopped.\nThe video was saved.",
+    L"Recording stopped because of an error.",
+    L"Recording. Stop and save the video?",
+    L"Choose a video save folder",
+    L"No log file yet.",
+    L"EasyCapture",
+};
+
+inline const Strings& LocalizedStrings(Lang lang) {
+    return lang == Lang::En ? kStringsEn : kStringsVi;
+}
+
+} // namespace ec

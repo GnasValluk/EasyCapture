@@ -1,0 +1,21 @@
+# Build output
+bin/
+obj/
+
+# Local test recordings
+_tmp/
+*.mp4
+
+# Logs and dumps
+*.log
+*.dmp
+
+# Visual Studio / editor state
+.vs/
+*.user
+*.suo
+.idea/
+
+# OS clutter
+Thumbs.db
+desktop.ini

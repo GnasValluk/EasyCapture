@@ -168,7 +168,7 @@ Chế độ này không mở giao diện, phù hợp cho kiểm thử tự độ
 Các cờ dành cho phát triển tài liệu (không mở cửa sổ):
 
 ```bat
-EasyCapture.exe --preview out.png --preview-theme dark --preview-tab settings --preview-lang vi
+EasyCapture.exe --preview out.png --preview-theme dark --preview-tab settings --preview-lang vi --preview-demo
 EasyCapture.exe --preview-hud hud.png --preview-lang vi
 EasyCapture.exe --preview-hud hud-paused.png --preview-lang vi --preview-hud-paused
 ```

@@ -434,7 +434,8 @@ public:
 
     HRESULT Create(HINSTANCE instance, int showCommand);
     int RunMessageLoop();
-    bool SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab);
+    bool SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab,
+                     bool demo);
     bool SaveHudPreview(const std::wstring& path, int forcedTheme, Lang forcedLang, bool paused);
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -501,6 +502,7 @@ private:
     void RefreshSources(bool force);
     bool RefreshWindowsOnly();
     void EnsureSelection();
+    void SetupDemoData();
     void OnTabChanged();
     void ChooseFolder();
     void ToggleRecording();
@@ -603,6 +605,7 @@ private:
     // Offscreen rendering used by --preview / --preview-hud.
     bool previewMode_ = false;
     UINT64 previewMs_ = 0;
+    bool demoMode_ = false;
 
     HWND hud_ = nullptr;
     std::wstring hudTarget_;
@@ -1856,6 +1859,56 @@ void App::EnsureSelection() {
     }
 }
 
+void App::SetupDemoData() {
+    // Neutral, made-up sources so the README screenshots never expose the
+    // window titles of whoever generated them.
+    auto makeIcon = [](const Color& bg, const wchar_t* letter) {
+        auto bitmap = std::make_shared<Bitmap>(64, 64, PixelFormat32bppARGB);
+        Graphics g(bitmap.get());
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        g.Clear(Color(0, 0, 0, 0));
+        FillRound(g, RectF(0, 0, 64, 64), 14.0f, bg);
+        FontFamily family(L"Segoe UI");
+        Font font(&family, 34.0f, FontStyleBold, UnitPixel);
+        SolidBrush brush(Rgb(255, 255, 255));
+        StringFormat format;
+        format.SetAlignment(StringAlignmentCenter);
+        format.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(letter, -1, &font, RectF(0, 0, 64, 64), &format, &brush);
+        return bitmap;
+    };
+
+    struct DemoWindow {
+        const wchar_t* title;
+        const wchar_t* process;
+        Color color;
+        const wchar_t* letter;
+    };
+    const DemoWindow demos[] = {
+        {L"Untitled - Notepad", L"notepad", Rgb(43, 124, 211), L"N"},
+        {L"YouTube - Microsoft Edge", L"msedge", Rgb(26, 155, 215), L"E"},
+        {L"Documents - File Explorer", L"explorer", Rgb(232, 166, 0), L"F"},
+        {L"Q4 Report - PowerPoint", L"POWERPNT", Rgb(210, 71, 38), L"P"},
+    };
+
+    windows_.clear();
+    for (int i = 0; i < (int)_countof(demos); ++i) {
+        AppWindow window;
+        window.hwnd = (HWND)(uintptr_t)(0xEC0000 + i + 1);
+        window.pid = 4000 + i;
+        window.title = demos[i].title;
+        window.process = demos[i].process;
+        window.icon = makeIcon(demos[i].color, demos[i].letter);
+        windows_.push_back(std::move(window));
+    }
+    selectedWindow_ = windows_.front().hwnd;
+    screenMode_ = false;
+    audioMode_ = 0;
+    listScroll_ = 0;
+    folder_ = L"D:\\Recordings";
+}
+
 void App::OnTabChanged() {
     listScroll_ = 0;
     if (tab_ == Tab::Record) {
@@ -1900,6 +1953,7 @@ int App::AudioDisplaySelected() const {
 }
 
 SIZE App::TargetSize() const {
+    if (demoMode_ && !screenMode_) return SIZE{1920, 1080};
     SIZE size{};
     if (screenMode_) {
         if (selectedMonitor_ >= 0 && selectedMonitor_ < (int)monitors_.size()) {
@@ -1918,6 +1972,12 @@ SIZE App::TargetSize() const {
 }
 
 std::wstring App::TargetName() const {
+    if (demoMode_ && !screenMode_) {
+        for (const auto& window : windows_) {
+            if (window.hwnd == selectedWindow_) return window.title;
+        }
+        return L"";
+    }
     if (screenMode_) {
         if (selectedMonitor_ >= 0 && selectedMonitor_ < (int)monitors_.size()) {
             std::wstring name = monitors_[selectedMonitor_].name;
@@ -2851,13 +2911,18 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hud_, message, wParam, lParam);
 }
 
-bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab) {
+bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab,
+                      bool demo) {
     if (forcedTheme == 1)
         theme_ = MakeTheme(false, BrandAccent(false));
     else if (forcedTheme == 2)
         theme_ = MakeTheme(true, BrandAccent(true));
     lang_ = forcedLang;
     tab_ = tab;
+    if (demo) {
+        demoMode_ = true;
+        SetupDemoData();
+    }
     ApplyDwmAttributes();
     Layout();
     statusText_.clear();
@@ -3025,6 +3090,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
     std::wstring previewPath;
     std::wstring previewHudPath;
     bool previewHudPaused = false;
+    bool previewDemo = false;
     int previewTheme = 0;
     int previewLang = 0;
     Tab previewTab = Tab::Record;
@@ -3038,6 +3104,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
             previewHudPath = argv[++i];
         } else if (!_wcsicmp(arg.c_str(), L"--preview-hud-paused")) {
             previewHudPaused = true;
+        } else if (!_wcsicmp(arg.c_str(), L"--preview-demo")) {
+            previewDemo = true;
         } else if (!_wcsicmp(arg.c_str(), L"--preview-theme") && i + 1 < argc) {
             std::wstring value = argv[++i];
             if (!_wcsicmp(value.c_str(), L"dark")) previewTheme = 2;
@@ -3081,7 +3149,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
         App app;
         Lang lang = previewLang == 1 ? Lang::Vi : (previewLang == 2 ? Lang::En : Lang::Vi);
         result = (SUCCEEDED(app.Create(instance, SW_HIDE)) &&
-                  app.SavePreview(previewPath, previewTheme, lang, previewTab))
+                  app.SavePreview(previewPath, previewTheme, lang, previewTab, previewDemo))
                      ? 0
                      : 1;
     } else {

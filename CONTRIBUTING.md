@@ -67,13 +67,16 @@ ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers
 Ảnh chụp tài liệu được tạo lại bằng các lệnh:
 
 ```bat
-bin\EasyCapture.exe --preview docs\screenshot.png --preview-theme light --preview-tab record --preview-lang vi
-bin\EasyCapture.exe --preview docs\screenshot-dark.png --preview-theme dark --preview-tab record --preview-lang vi
-bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-tab settings --preview-lang vi
-bin\EasyCapture.exe --preview docs\settings-dark.png --preview-theme dark --preview-tab settings --preview-lang vi
+bin\EasyCapture.exe --preview docs\screenshot.png --preview-theme light --preview-tab record --preview-lang vi --preview-demo
+bin\EasyCapture.exe --preview docs\screenshot-dark.png --preview-theme dark --preview-tab record --preview-lang vi --preview-demo
+bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-tab settings --preview-lang vi --preview-demo
+bin\EasyCapture.exe --preview docs\settings-dark.png --preview-theme dark --preview-tab settings --preview-lang vi --preview-demo
 bin\EasyCapture.exe --preview-hud docs\hud.png --preview-lang vi
 bin\EasyCapture.exe --preview-hud docs\hud-paused.png --preview-lang vi --preview-hud-paused
 ```
+
+`--preview-demo` thay danh sách cửa sổ thật bằng dữ liệu mẫu, để ảnh tài liệu không
+lộ tiêu đề cửa sổ của người tạo ảnh.
 
 ## Quy ước mã nguồn
 

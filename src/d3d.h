@@ -30,7 +30,7 @@ private:
 class FrameComposer {
 public:
     HRESULT Initialize(ID3D11Device* device, ID3D11DeviceContext* context, UINT outWidth,
-                       UINT outHeight, UINT fps);
+                       UINT outHeight, UINT fps, bool bt709);
     void Reset();
 
     ID3D11Texture2D* Compose(ID3D11Texture2D* source, UINT sourceWidth, UINT sourceHeight);
@@ -62,6 +62,7 @@ private:
     UINT outWidth_ = 0;
     UINT outHeight_ = 0;
     UINT fps_ = 60;
+    bool bt709_ = true;
     UINT sourceWidth_ = 0;
     UINT sourceHeight_ = 0;
 };

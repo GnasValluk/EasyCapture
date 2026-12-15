@@ -4,6 +4,7 @@
 #include "common.h"
 #include "d3d.h"
 #include "mfwriter.h"
+#include "scene.h"
 #include "wgc.h"
 
 namespace ec {
@@ -20,9 +21,16 @@ struct RecordSettings {
     DWORD processId = 0;
     bool audioEnabled = true;
     bool systemAudio = false;
+    // Explicit list of processes whose audio is mixed in. Empty keeps the
+    // legacy behaviour (audio of the captured window).
+    std::vector<DWORD> appAudioPids;
     UINT fps = 60;
     Quality quality = Quality::High;
     std::wstring outputPath;
+
+    // Custom scene: a monitor or window background plus overlay windows.
+    bool sceneMode = false;
+    SceneConfig scene;
 };
 
 constexpr UINT WM_EC_CAPTURE_ENDED = WM_APP + 11;
@@ -41,8 +49,12 @@ public:
     void Pause();
     void Resume();
 
+    // Applies live layout changes (scene mode only).
+    void UpdateScene(const SceneConfig& scene);
+
     bool IsRecording() const { return recording_; }
     bool IsPaused() const { return paused_; }
+    bool IsScene() const { return settings_.sceneMode; }
     UINT64 PausedMs() const;
     bool TargetClosed() const { return targetClosed_; }
     const std::wstring& LastError() const { return lastError_; }
@@ -60,33 +72,46 @@ public:
     static UINT ComputeBitrate(UINT width, UINT height, UINT fps, Quality quality);
 
 private:
+    HRESULT StartSingle();
+    HRESULT StartScene();
+    HRESULT StartAudio();
     void OnFrame(ID3D11Texture2D* texture, UINT width, UINT height, LONGLONG timestamp100ns);
-    void OnAudio(const BYTE* data, UINT32 frames);
-    void OnAudioTick(LONGLONG now100ns);
+    void OnSceneFrame(SceneComposer& scene, LONGLONG timestamp100ns);
+    void WriteFrame(ID3D11Texture2D* canvas, LONGLONG timestamp100ns);
+    void OnMixedAudio(const BYTE* pcm, UINT32 frames);
     void WriteSilence(UINT64 frames);
     LONGLONG AudioTimestamp() const;
     LONGLONG Paused100ns() const;
     void Fail(const std::wstring& message);
     void Notify(UINT message);
+    void DiscardOutput();
+    void StopPipelines();
 
     D3DContext d3d_;
     FrameComposer composer_;
     WindowCapture capture_;
-    LoopbackAudio audio_;
+    ScenePipeline scene_;
+    AudioMixer mixer_;
     MediaWriter writer_;
 
     RecordSettings settings_{};
     HWND notifyWnd_ = nullptr;
     std::wstring outputPath_;
+    // The muxer writes here and the file is renamed to outputPath_ only after
+    // Finalize() succeeded, so an interrupted save never leaves a ".mp4" that
+    // looks complete but cannot be played.
+    std::wstring tempPath_;
     std::wstring lastError_;
 
     HANDLE firstFrameEvent_ = nullptr;
 
     std::atomic<bool> recording_{false};
+    std::atomic<bool> session_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> audioActive_{false};
     std::atomic<bool> targetClosed_{false};
     std::atomic<bool> failed_{false};
+    std::atomic<bool> endNotified_{false};
     std::atomic<LONGLONG> baseTs_{0};
     std::atomic<LONGLONG> lastWrittenTs_{0};
     std::atomic<UINT64> framesWritten_{0};
@@ -96,10 +121,10 @@ private:
     std::atomic<UINT64> lastDurationMs_{0};
     std::atomic<UINT64> pausedTotalMs_{0};
     std::atomic<UINT64> pauseStartMs_{0};
-    std::atomic<LONGLONG> audioWallBase_{0};
     std::atomic<UINT> outputWidth_{0};
     std::atomic<UINT> outputHeight_{0};
     std::atomic<UINT> bitrate_{0};
+    std::mutex audioMutex_;
 };
 
 } // namespace ec

@@ -73,6 +73,49 @@ struct Strings {
     const wchar_t* folderPicker;
     const wchar_t* logMissing;
     const wchar_t* windowClosedTitle;
+    const wchar_t* saving;
+    const wchar_t* savingButton;
+
+    // Custom scene mode.
+    const wchar_t* tabScene;
+    const wchar_t* sourceScene;
+    const wchar_t* sceneBg;
+    const wchar_t* sceneNoBg;
+    const wchar_t* sceneChooseBg;
+    const wchar_t* sceneAdd;
+    const wchar_t* sceneClear;
+    const wchar_t* sceneRemove;
+    const wchar_t* sceneOpacity;
+    const wchar_t* sceneKey;
+    const wchar_t* sceneAudio;
+    const wchar_t* sceneEmpty;
+    const wchar_t* sceneHint;
+    const wchar_t* sceneLayersFmt;
+    const wchar_t* sceneSummaryFmt;
+    const wchar_t* sceneEdit;
+    const wchar_t* sceneAudioOn;
+    const wchar_t* keyOff;
+    const wchar_t* keyGreen;
+    const wchar_t* keyMagenta;
+    const wchar_t* keyBlue;
+    const wchar_t* audioBoth;
+    const wchar_t* errNoSceneBg;
+    const wchar_t* sceneBgPicker;
+    const wchar_t* sceneWindowPicker;
+
+    // Tray.
+    const wchar_t* trayShow;
+    const wchar_t* trayHide;
+    const wchar_t* trayStart;
+    const wchar_t* trayStop;
+    const wchar_t* trayPause;
+    const wchar_t* trayResume;
+    const wchar_t* trayFolder;
+    const wchar_t* trayExit;
+    const wchar_t* closeToTray;
+    const wchar_t* closeToTrayHint;
+    const wchar_t* trayBalloonTitle;
+    const wchar_t* trayBalloonText;
 };
 
 inline const Strings kStringsVi = {
@@ -140,6 +183,47 @@ inline const Strings kStringsVi = {
     L"Chọn thư mục lưu video",
     L"Chưa có tệp log.",
     L"EasyCapture",
+    L"Đang lưu video…",
+    L"Đang lưu…",
+
+    L"Cảnh",
+    L"Cảnh tự chọn",
+    L"Nền",
+    L"Chưa chọn nền",
+    L"Chọn nền",
+    L"Thêm cửa sổ",
+    L"Xóa hết",
+    L"Xóa lớp",
+    L"Độ mờ",
+    L"Tách màu",
+    L"Tiếng",
+    L"Chưa có lớp nào. Bấm “Thêm cửa sổ” để đưa một ứng dụng vào cảnh.",
+    L"Kéo để di chuyển, kéo góc để đổi kích thước.",
+    L"Lớp  ·  %d",
+    L"%d lớp trên nền %s",
+    L"Sửa cảnh",
+    L"Có tiếng",
+    L"Tắt",
+    L"Xanh lá",
+    L"Hồng",
+    L"Xanh dương",
+    L"Cảnh + Hệ thống",
+    L"Cảnh quay chưa có nền. Hãy chọn nền trong tab Cảnh.",
+    L"Chọn nền cho cảnh",
+    L"Thêm cửa sổ vào cảnh",
+
+    L"Mở EasyCapture",
+    L"Ẩn xuống khay",
+    L"Bắt đầu quay",
+    L"Dừng quay",
+    L"Tạm dừng",
+    L"Tiếp tục",
+    L"Mở thư mục",
+    L"Thoát EasyCapture",
+    L"Đóng cửa sổ thì thu nhỏ xuống khay",
+    L"Tránh lỡ tay tắt mất bản quay. Thoát hẳn bằng menu của biểu tượng khay.",
+    L"EasyCapture vẫn đang chạy",
+    L"Ứng dụng thu nhỏ xuống khay. Mở lại từ biểu tượng cạnh đồng hồ.",
 };
 
 inline const Strings kStringsEn = {
@@ -207,6 +291,47 @@ inline const Strings kStringsEn = {
     L"Choose a video save folder",
     L"No log file yet.",
     L"EasyCapture",
+    L"Saving video…",
+    L"Saving…",
+
+    L"Scene",
+    L"Custom scene",
+    L"Background",
+    L"No background",
+    L"Choose background",
+    L"Add window",
+    L"Clear all",
+    L"Remove layer",
+    L"Opacity",
+    L"Chroma key",
+    L"Audio",
+    L"No layers yet. Press “Add window” to put an app into the scene.",
+    L"Drag to move, drag a corner to resize.",
+    L"Layers  ·  %d",
+    L"%d layers over %s",
+    L"Edit scene",
+    L"Audio on",
+    L"Off",
+    L"Green",
+    L"Magenta",
+    L"Blue",
+    L"Scene + System",
+    L"The scene has no background. Choose one in the Scene tab.",
+    L"Choose a background for the scene",
+    L"Add a window to the scene",
+
+    L"Open EasyCapture",
+    L"Hide to tray",
+    L"Start recording",
+    L"Stop recording",
+    L"Pause",
+    L"Resume",
+    L"Open folder",
+    L"Quit EasyCapture",
+    L"Closing the window hides it to the tray",
+    L"Keeps a recording safe from an accidental close. Quit from the tray menu.",
+    L"EasyCapture is still running",
+    L"The app is in the notification area. Open it from the tray icon.",
 };
 
 inline const Strings& LocalizedStrings(Lang lang) {

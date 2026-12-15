@@ -56,12 +56,13 @@ void D3DContext::Reset() {
 }
 
 HRESULT FrameComposer::Initialize(ID3D11Device* device, ID3D11DeviceContext* context,
-                                  UINT outWidth, UINT outHeight, UINT fps) {
+                                  UINT outWidth, UINT outHeight, UINT fps, bool bt709) {
     device_ = device;
     context_ = context;
     outWidth_ = outWidth & ~1u;
     outHeight_ = outHeight & ~1u;
     fps_ = fps ? fps : 60;
+    bt709_ = bt709;
     if (outWidth_ < 16 || outHeight_ < 16) return E_INVALIDARG;
 
     RETURN_IF_FAILED(device_->QueryInterface(IID_PPV_ARGS(&videoDevice_)));
@@ -130,14 +131,24 @@ HRESULT FrameComposer::Rebuild(UINT sourceWidth, UINT sourceHeight) {
 
     context_->Flush();
 
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE colorSpace{};
-    colorSpace.Usage = 0;
-    colorSpace.RGB_Range = 1; // full range (0-255)
-    colorSpace.YCbCr_Matrix = 0;
-    colorSpace.YCbCr_xvYCC = 0;
-    colorSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
-    videoContext_->VideoProcessorSetOutputColorSpace(processor_.Get(), &colorSpace);
-    videoContext_->VideoProcessorSetStreamColorSpace(processor_.Get(), 0, &colorSpace);
+    // The captured texture is full-range BGRA (0-255) from Windows Graphics
+    // Capture. Tell the processor that explicitly: RGB_Range 0 is full range,
+    // 1 is studio range (16-235). The previous code passed 1 here, which made
+    // the driver expand an already full-range image and clip highlights.
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputSpace{};
+    inputSpace.Usage = 0;                                           // playback
+    inputSpace.RGB_Range = 0;                                       // full (0-255)
+    inputSpace.YCbCr_Matrix = bt709_ ? 1 : 0;                       // BT.709 / BT.601
+    inputSpace.YCbCr_xvYCC = 0;                                     // conventional YCbCr
+    inputSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+
+    // The NV12 canvas is written in studio range (16-235), which is what
+    // H.264 players assume when the bitstream carries no range flag.
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE outputSpace = inputSpace;
+    outputSpace.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+
+    videoContext_->VideoProcessorSetOutputColorSpace(processor_.Get(), &outputSpace);
+    videoContext_->VideoProcessorSetStreamColorSpace(processor_.Get(), 0, &inputSpace);
     videoContext_->VideoProcessorSetStreamFrameFormat(processor_.Get(), 0,
                                                       D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
 

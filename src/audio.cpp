@@ -250,4 +250,233 @@ void LoopbackAudio::Stop() {
     onTick_ = nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// AudioMixer
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr size_t kMixRingFrames = kAudioSampleRate;             // 1 s capacity
+constexpr size_t kMixMaxBacklogFrames = kAudioSampleRate * 2 / 5; // trim above 400 ms
+constexpr UINT32 kMixPeriodFrames = kAudioSampleRate / 100;     // 10 ms
+} // namespace
+
+AudioMixer::~AudioMixer() { Stop(); }
+
+void AudioMixer::PushPcm(Channel& channel, const int16_t* samples, size_t count) {
+    if (!samples || count == 0) return;
+    std::lock_guard<std::mutex> lock(channel.mutex);
+    const size_t capacity = channel.ring.size();
+    if (capacity == 0) return;
+    if (count >= capacity) {
+        samples += count - capacity;
+        count = capacity;
+        channel.head = 0;
+        channel.count = 0;
+    }
+
+    size_t freeSamples = capacity - channel.count;
+    if (count > freeSamples) {
+        size_t drop = count - freeSamples;
+        channel.head = (channel.head + drop) % capacity;
+        channel.count -= drop;
+    }
+    size_t tail = (channel.head + channel.count) % capacity;
+    size_t first = std::min(count, capacity - tail);
+    memcpy(&channel.ring[tail], samples, first * sizeof(int16_t));
+    if (count > first) memcpy(&channel.ring[0], samples + first, (count - first) * sizeof(int16_t));
+    channel.count += count;
+
+    const size_t maxSamples = kMixMaxBacklogFrames * 2;
+    if (channel.count > maxSamples) {
+        size_t drop = channel.count - maxSamples;
+        channel.head = (channel.head + drop) % capacity;
+        channel.count -= drop;
+    }
+}
+
+size_t AudioMixer::PopPcm(Channel& channel, int16_t* samples, size_t count) {
+    std::lock_guard<std::mutex> lock(channel.mutex);
+    const size_t capacity = channel.ring.size();
+    if (capacity == 0 || channel.count == 0) return 0;
+    size_t take = std::min(count, channel.count);
+    size_t first = std::min(take, capacity - channel.head);
+    memcpy(samples, &channel.ring[channel.head], first * sizeof(int16_t));
+    if (take > first) memcpy(samples + first, &channel.ring[0], (take - first) * sizeof(int16_t));
+    channel.head = (channel.head + take) % capacity;
+    channel.count -= take;
+    return take;
+}
+
+void AudioMixer::FlushChannels() {
+    for (auto& channel : channels_) {
+        std::lock_guard<std::mutex> lock(channel->mutex);
+        channel->head = 0;
+        channel->count = 0;
+    }
+}
+
+void AudioMixer::Flush() { flush_ = true; }
+
+HRESULT AudioMixer::Start(const std::vector<Source>& sources, WriteFn write) {
+    Stop();
+    if (sources.empty()) return S_FALSE;
+
+    write_ = std::move(write);
+    HRESULT lastError = E_FAIL;
+
+    std::vector<DWORD> seenPids;
+    for (const auto& source : sources) {
+        if (!source.system) {
+            if (source.pid == 0) continue;
+            bool duplicate = false;
+            for (DWORD pid : seenPids) {
+                if (pid == source.pid) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            seenPids.push_back(source.pid);
+        }
+
+        auto channel = std::make_unique<Channel>();
+        channel->ring.assign(kMixRingFrames * 2, 0);
+        channel->capture = std::make_unique<LoopbackAudio>();
+        Channel* raw = channel.get();
+
+        auto push = [this, raw](const BYTE* data, UINT32 frames, LONGLONG) {
+            if (!data || frames == 0) return;
+            PushPcm(*raw, reinterpret_cast<const int16_t*>(data), (size_t)frames * 2);
+        };
+        LoopbackAudio::TickFn onTick = nullptr;
+
+        HRESULT hr = source.system ? channel->capture->StartSystem(push, onTick)
+                                   : channel->capture->StartProcess(source.pid, true, push, onTick);
+        if (FAILED(hr)) {
+            LogLine(L"Audio source failed (%s pid=%lu): %ls",
+                    source.system ? L"system" : L"app", (unsigned long)source.pid,
+                    HResultToString(hr).c_str());
+            lastError = hr;
+            continue;
+        }
+        channels_.push_back(std::move(channel));
+    }
+
+    if (channels_.empty()) {
+        write_ = nullptr;
+        return lastError;
+    }
+
+    StartThread();
+    LogLine(L"Audio mixer started with %zu source(s)", channels_.size());
+    return channels_.size() < sources.size() ? S_FALSE : S_OK;
+}
+
+void AudioMixer::StartThread() {
+    stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stopEvent_) return;
+    timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* high resolution */,
+                                    TIMER_ALL_ACCESS);
+    if (!timer_) timer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    running_ = true;
+    thread_ = std::thread([this] { Pump(); });
+}
+
+void AudioMixer::Stop() {
+    running_ = false;
+    if (stopEvent_) SetEvent(stopEvent_);
+    if (thread_.joinable()) thread_.join();
+    if (stopEvent_) {
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
+    }
+    if (timer_) {
+        CloseHandle(timer_);
+        timer_ = nullptr;
+    }
+    for (auto& channel : channels_) {
+        if (channel->capture) channel->capture->Stop();
+    }
+    channels_.clear();
+    write_ = nullptr;
+    paused_ = false;
+    flush_ = false;
+}
+
+void AudioMixer::Pause() { paused_ = true; }
+void AudioMixer::Resume() {
+    paused_ = false;
+    flush_ = true;
+}
+
+void AudioMixer::Pump() {
+    std::vector<int16_t> mixed;
+    std::vector<int16_t> scratch;
+    std::vector<int32_t> accumulator;
+    LONGLONG base = Now100ns();
+    UINT64 written = 0;
+
+    while (running_.load()) {
+        if (paused_.load()) {
+            base = Now100ns();
+            written = 0;
+            FlushChannels();
+            WaitForSingleObject(stopEvent_, 10);
+            continue;
+        }
+
+        if (flush_.exchange(false)) {
+            FlushChannels();
+            base = Now100ns();
+            written = 0;
+        }
+
+        // Wake at the end of each 10 ms slot and write one full block. Waiting
+        // only for the "due" frame of the samples already written made the loop
+        // wake thousands of times per second with 1-2 frame chunks, which floods
+        // the sink writer with tiny samples (high CPU and long stalls while the
+        // multiplexer drains them).
+        LONGLONG now = Now100ns();
+        LONGLONG due =
+            base + (LONGLONG)((written + kMixPeriodFrames) * 10000000ULL / kAudioSampleRate);
+        if (due > now) {
+            LONGLONG wait = due - now;
+            LARGE_INTEGER li{};
+            li.QuadPart = -wait;
+            SetWaitableTimer(timer_, &li, 0, nullptr, nullptr, FALSE);
+            HANDLE handles[2] = {stopEvent_, timer_};
+            if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
+            now = Now100ns();
+        }
+
+        LONGLONG elapsed = now - base;
+        if (elapsed <= 0) continue;
+        UINT64 target = (UINT64)(elapsed * (LONGLONG)kAudioSampleRate / 10000000LL);
+        if (target <= written) continue;
+        UINT64 need = target - written;
+        if (need > kAudioSampleRate / 5) { // never burst more than 200 ms at once
+            need = kAudioSampleRate / 5;
+            base = now - (LONGLONG)(written * 10000000ULL / kAudioSampleRate);
+        }
+
+        accumulator.assign((size_t)need * 2, 0);
+        scratch.resize((size_t)need * 2);
+        for (auto& channel : channels_) {
+            size_t got = PopPcm(*channel, scratch.data(), (size_t)need * 2);
+            for (size_t i = 0; i < got; ++i) accumulator[i] += scratch[i];
+        }
+
+        mixed.resize((size_t)need * 2);
+        for (size_t i = 0; i < accumulator.size(); ++i) {
+            int32_t value = accumulator[i];
+            value = std::clamp(value, -32768, 32767);
+            mixed[i] = (int16_t)value;
+        }
+
+        if (write_) write_(reinterpret_cast<const BYTE*>(mixed.data()), (UINT32)need);
+        written += need;
+    }
+    running_ = false;
+}
+
 } // namespace ec

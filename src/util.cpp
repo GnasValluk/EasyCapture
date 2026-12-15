@@ -112,10 +112,19 @@ std::wstring GetProfileDir() {
 
 bool DirectoryWritable(const std::wstring& path) {
     if (path.empty() || !EnsureDirectory(path)) return false;
-    std::wstring probe = path + L"\\EasyCapture_write_test.tmp";
-    HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    // A unique probe name avoids collisions with another running instance (or a
+    // scanner) that may still hold/delete the previous probe file.
+    wchar_t suffix[64]{};
+    swprintf_s(suffix, L"\\~ec_%lu_%016llx.tmp", GetCurrentProcessId(),
+               (unsigned long long)GetTickCount64());
+    std::wstring probe = path + suffix;
+    HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+                              nullptr);
     if (file == INVALID_HANDLE_VALUE) {
+        // Windows Defender "Controlled folder access" or a similar policy may
+        // block the probe; the caller falls back to another folder.
         LogLine(L"DirectoryWritable failed: %ls (err=%lu)", path.c_str(), GetLastError());
         return false;
     }
@@ -148,6 +157,12 @@ std::wstring GetDefaultRecordDir() {
 
 bool EnsureDirectory(const std::wstring& path) {
     if (path.empty()) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if (attr & FILE_ATTRIBUTE_DIRECTORY) return true;
+        LogLine(L"EnsureDirectory: %ls exists but is not a directory", path.c_str());
+        return false;
+    }
     if (CreateDirectoryW(path.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
         return true;
     DWORD firstError = GetLastError();

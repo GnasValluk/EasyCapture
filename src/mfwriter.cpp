@@ -57,31 +57,51 @@ HRESULT MediaWriter::Open(ID3D11Device* device, const std::wstring& path,
     return S_OK;
 }
 
-HRESULT MediaWriter::AddVideoStream() {
-    HRESULT hr = E_FAIL;
+namespace {
+// Describe the studio-range YCbCr stream so the encoder writes a matching VUI
+// instead of letting the player guess (its default guess is often wrong).
+void SetColorAttributes(IMFMediaType* type, bool bt709) {
+    type->SetUINT32(MF_MT_YUV_MATRIX, bt709 ? MFVideoTransferMatrix_BT709
+                                            : MFVideoTransferMatrix_BT601);
+    type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+}
+} // namespace
 
-    // First try High profile, fall back to the encoder default if unsupported.
-    for (int attempt = 0; attempt < 2; ++attempt) {
+HRESULT MediaWriter::AddVideoStream() {
+    auto addStream = [&](UINT32 profile, bool signalColor) -> HRESULT {
         ComPtr<IMFMediaType> outputType;
         RETURN_IF_FAILED(MFCreateMediaType(&outputType));
         RETURN_IF_FAILED(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
         RETURN_IF_FAILED(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
         RETURN_IF_FAILED(outputType->SetUINT32(MF_MT_AVG_BITRATE, config_.bitrate));
         RETURN_IF_FAILED(outputType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
-        RETURN_IF_FAILED(outputType->SetUINT32(MF_MT_MPEG2_PROFILE,
-                                               attempt == 0 ? eAVEncH264VProfile_High
-                                                            : eAVEncH264VProfile_Main));
+        RETURN_IF_FAILED(outputType->SetUINT32(MF_MT_MPEG2_PROFILE, profile));
         RETURN_IF_FAILED(MFSetAttributeSize(outputType.Get(), MF_MT_FRAME_SIZE, config_.width,
                                             config_.height));
         RETURN_IF_FAILED(
             MFSetAttributeRatio(outputType.Get(), MF_MT_FRAME_RATE, config_.fps, 1));
         RETURN_IF_FAILED(
             MFSetAttributeRatio(outputType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+        if (signalColor) SetColorAttributes(outputType.Get(), config_.bt709);
+        return writer_->AddStream(outputType.Get(), &videoStream_);
+    };
 
-        hr = writer_->AddStream(outputType.Get(), &videoStream_);
-        if (SUCCEEDED(hr)) break;
-        LogLine(L"AddStream(video, attempt %d) failed: %ls", attempt,
-                HResultToString(hr).c_str());
+    // Prefer High profile with explicit color signalling, then relax one thing
+    // at a time for encoders that reject the extra attributes.
+    HRESULT hr = addStream(eAVEncH264VProfile_High, true);
+    if (FAILED(hr)) {
+        LogLine(L"AddStream(video, high+color) failed: %ls", HResultToString(hr).c_str());
+        hr = addStream(eAVEncH264VProfile_High, false);
+    }
+    if (FAILED(hr)) {
+        LogLine(L"AddStream(video, high) failed: %ls", HResultToString(hr).c_str());
+        hr = addStream(eAVEncH264VProfile_Main, true);
+    }
+    if (FAILED(hr)) {
+        LogLine(L"AddStream(video, main+color) failed: %ls", HResultToString(hr).c_str());
+        hr = addStream(eAVEncH264VProfile_Main, false);
     }
     RETURN_IF_FAILED(hr);
 
@@ -95,9 +115,23 @@ HRESULT MediaWriter::AddVideoStream() {
                                         config_.height));
     RETURN_IF_FAILED(MFSetAttributeRatio(inputType.Get(), MF_MT_FRAME_RATE, config_.fps, 1));
     RETURN_IF_FAILED(MFSetAttributeRatio(inputType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+    SetColorAttributes(inputType.Get(), config_.bt709);
+    inputType->SetUINT32(MF_MT_VIDEO_CHROMA_SITING, MFVideoChromaSubsampling_MPEG2);
 
     hr = writer_->SetInputMediaType(videoStream_, inputType.Get(), nullptr);
-    if (FAILED(hr)) LogLine(L"SetInputMediaType(video) failed: %ls", HResultToString(hr).c_str());
+    if (FAILED(hr)) {
+        LogLine(L"SetInputMediaType(video) failed: %ls (retrying without color info)",
+                HResultToString(hr).c_str());
+        inputType->DeleteItem(MF_MT_YUV_MATRIX);
+        inputType->DeleteItem(MF_MT_VIDEO_NOMINAL_RANGE);
+        inputType->DeleteItem(MF_MT_VIDEO_PRIMARIES);
+        inputType->DeleteItem(MF_MT_TRANSFER_FUNCTION);
+        inputType->DeleteItem(MF_MT_VIDEO_CHROMA_SITING);
+        hr = writer_->SetInputMediaType(videoStream_, inputType.Get(), nullptr);
+        if (FAILED(hr))
+            LogLine(L"SetInputMediaType(video, no color) failed: %ls",
+                    HResultToString(hr).c_str());
+    }
     return hr;
 }
 
@@ -137,15 +171,20 @@ HRESULT MediaWriter::AddAudioStream() {
 HRESULT MediaWriter::WriteVideo(ID3D11DeviceContext* context, ID3D11Texture2D* texture,
                                 LONGLONG timestamp100ns, LONGLONG duration100ns) {
     if (!context || !texture) return E_INVALIDARG;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!writer_ || !begun_) return E_UNEXPECTED;
+
+    UINT width = 0;
+    UINT height = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!writer_ || !begun_) return E_UNEXPECTED;
+        width = config_.width;
+        height = config_.height;
+    }
 
     D3D11_TEXTURE2D_DESC td{};
     texture->GetDesc(&td);
-    if (td.Width != config_.width || td.Height != config_.height ||
-        td.Format != DXGI_FORMAT_NV12) {
+    if (td.Width != width || td.Height != height || td.Format != DXGI_FORMAT_NV12)
         return E_INVALIDARG;
-    }
 
     if (!staging_) {
         D3D11_TEXTURE2D_DESC sd = td;
@@ -156,14 +195,15 @@ HRESULT MediaWriter::WriteVideo(ID3D11DeviceContext* context, ID3D11Texture2D* t
         RETURN_IF_FAILED(device_->CreateTexture2D(&sd, nullptr, &staging_));
     }
 
+    // The readback and the copy into the MF buffer happen without the writer
+    // lock, so the audio thread can keep feeding samples while the GPU texture
+    // is being mapped (that lock is only held for the actual WriteSample).
     context->CopyResource(staging_.Get(), texture);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     HRESULT hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr)) return hr;
 
-    const UINT width = config_.width;
-    const UINT height = config_.height;
     const UINT yBytes = width * height;
     const UINT uvBytes = yBytes / 2;
     const UINT totalBytes = yBytes + uvBytes;
@@ -202,6 +242,8 @@ HRESULT MediaWriter::WriteVideo(ID3D11DeviceContext* context, ID3D11Texture2D* t
     RETURN_IF_FAILED(sample->SetSampleTime(timestamp100ns));
     if (duration100ns > 0) RETURN_IF_FAILED(sample->SetSampleDuration(duration100ns));
 
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!writer_ || !begun_) return E_UNEXPECTED;
     HRESULT hrWrite = writer_->WriteSample(videoStream_, sample.Get());
     if (FAILED(hrWrite)) {
         static std::atomic<int> failures{0};
@@ -240,11 +282,22 @@ HRESULT MediaWriter::WriteAudio(const BYTE* pcm, UINT32 frames, LONGLONG timesta
     return writer_->WriteSample(audioStream_, sample.Get());
 }
 
-void MediaWriter::Close() {
+HRESULT MediaWriter::Close() {
     std::lock_guard<std::mutex> lock(mutex_);
+    HRESULT hrFinalize = S_OK;
     if (writer_ && begun_) {
-        HRESULT hr = writer_->Finalize();
-        if (FAILED(hr)) LogLine(L"Finalize failed: %ls", HResultToString(hr).c_str());
+        LogLine(L"Finalizing %ls (%llu bytes)...", path_.c_str(),
+                (unsigned long long)FileSize(path_));
+        UINT64 started = GetTickCount64();
+        hrFinalize = writer_->Finalize();
+        UINT64 took = GetTickCount64() - started;
+        if (FAILED(hrFinalize)) {
+            LogLine(L"Finalize failed after %llu ms: %ls", (unsigned long long)took,
+                    HResultToString(hrFinalize).c_str());
+        } else {
+            LogLine(L"Finalize completed in %llu ms (%llu bytes)", (unsigned long long)took,
+                    (unsigned long long)FileSize(path_));
+        }
     }
     begun_ = false;
     writer_.Reset();
@@ -253,6 +306,7 @@ void MediaWriter::Close() {
     device_.Reset();
     videoStream_ = 0;
     audioStream_ = 0;
+    return hrFinalize;
 }
 
 } // namespace ec

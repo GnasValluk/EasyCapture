@@ -7,6 +7,16 @@ std::wstring ParentDirectory(const std::wstring& path) {
     size_t pos = path.find_last_of(L"\\/");
     return pos == std::wstring::npos ? std::wstring() : path.substr(0, pos);
 }
+
+// "...\name.mp4" -> "...\name.recording.mp4" (keeps the .mp4 extension so the
+// Media Foundation sink writer still resolves the MP4 container).
+std::wstring TempOutputPath(const std::wstring& path) {
+    size_t slash = path.find_last_of(L"\\/");
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash))
+        return path + L".recording.mp4";
+    return path.substr(0, dot) + L".recording.mp4";
+}
 } // namespace
 
 Recorder::~Recorder() {
@@ -23,12 +33,15 @@ UINT Recorder::ComputeBitrate(UINT width, UINT height, UINT fps, Quality quality
 HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     Stop();
 
+    session_ = true;
     notifyWnd_ = notifyWnd;
     settings_ = settings;
     outputPath_ = settings.outputPath;
+    tempPath_ = TempOutputPath(outputPath_);
     lastError_.clear();
     targetClosed_ = false;
     failed_ = false;
+    endNotified_ = false;
     recording_ = false;
     paused_ = false;
     audioActive_ = false;
@@ -47,6 +60,7 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
 
     if (outputPath_.empty()) {
         lastError_ = L"Chưa có đường dẫn lưu file.";
+        session_ = false;
         return E_INVALIDARG;
     }
     std::wstring dir = ParentDirectory(outputPath_);
@@ -55,6 +69,7 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     firstFrameEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!firstFrameEvent_) {
         lastError_ = L"Không tạo được sự kiện đồng bộ.";
+        session_ = false;
         return E_OUTOFMEMORY;
     }
 
@@ -65,11 +80,40 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
         return hr;
     }
 
+    hr = settings_.sceneMode ? StartScene() : StartSingle();
+    if (FAILED(hr)) {
+        Stop();
+        return hr;
+    }
+
+    if (settings_.audioEnabled) {
+        hr = StartAudio();
+        if (FAILED(hr)) {
+            Stop();
+            DiscardOutput();
+            return hr;
+        }
+    }
+
+    startTick_ = GetTickCount64();
+    recording_ = true;
+    const wchar_t* audioName =
+        !settings_.audioEnabled ? L"none"
+        : settings_.systemAudio ? (settings_.appAudioPids.empty() ? L"system" : L"both")
+                                : L"app";
+    LogLine(L"Recording started: %ux%u @ %u fps, %u bps, audio=%s (%zu sources), scene=%d, "
+            L"path=%ls",
+            outputWidth_.load(), outputHeight_.load(), settings_.fps, bitrate_.load(), audioName,
+            (size_t)mixer_.ChannelCount(), settings_.sceneMode ? 1 : 0, outputPath_.c_str());
+    return S_OK;
+}
+
+HRESULT Recorder::StartSingle() {
     CaptureTarget target;
     target.hwnd = settings_.captureWindow ? settings_.hwnd : nullptr;
     target.monitor = settings_.captureWindow ? nullptr : settings_.monitor;
 
-    hr = capture_.Prepare(
+    HRESULT hr = capture_.Prepare(
         d3d_, target, true,
         [this](ID3D11Texture2D* texture, UINT width, UINT height, LONGLONG ts) {
             OnFrame(texture, width, height, ts);
@@ -86,16 +130,12 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
         } else {
             lastError_ = L"Không mở được nguồn quay.\n" + HResultToString(hr);
         }
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return hr;
     }
 
     SIZE size = capture_.ContentSize();
     if (size.cx < 32 || size.cy < 32) {
         lastError_ = L"Vùng quay quá nhỏ (dưới 32×32).";
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return E_INVALIDARG;
     }
 
@@ -103,18 +143,18 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     outputHeight_ = (UINT)size.cy & ~1u;
     if (outputWidth_ < 32 || outputHeight_ < 32) {
         lastError_ = L"Vùng quay quá nhỏ.";
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return E_INVALIDARG;
     }
 
+    // SD uses BT.601, HD and up uses BT.709. This mirrors what players assume
+    // when a file carries no explicit color information.
+    const bool bt709 = outputHeight_ >= 720;
+
     hr = composer_.Initialize(d3d_.Device(), d3d_.Context(), outputWidth_, outputHeight_,
-                              settings_.fps);
+                              settings_.fps, bt709);
     if (FAILED(hr)) {
         lastError_ = L"Không khởi tạo được bộ xử lý hình ảnh (video processor).\n" +
                      HResultToString(hr);
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return hr;
     }
 
@@ -125,12 +165,13 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     config.height = outputHeight_;
     config.fps = settings_.fps;
     config.bitrate = bitrate_;
+    config.bt709 = bt709;
     config.audio = settings_.audioEnabled;
     config.sampleRate = kAudioSampleRate;
     config.channels = kAudioChannels;
     config.audioBitrate = 192000;
 
-    hr = writer_.Open(d3d_.Device(), outputPath_, config);
+    hr = writer_.Open(d3d_.Device(), tempPath_, config);
     if (FAILED(hr)) {
         lastError_ = L"Không tạo được file video (encoder H.264).\n" + HResultToString(hr);
         if (!EnsureDirectory(ParentDirectory(outputPath_))) {
@@ -139,16 +180,12 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
                 L"\nHãy chọn thư mục khác (ví dụ trong Documents). Nếu Windows Defender "
                 L"“Controlled folder access” đang bật, hãy cho phép EasyCapture.";
         }
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return hr;
     }
 
     hr = capture_.Begin();
     if (FAILED(hr)) {
         lastError_ = L"Không bắt đầu được quá trình quay.\n" + HResultToString(hr);
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return hr;
     }
 
@@ -158,88 +195,164 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
         lastError_ =
             L"Không nhận được hình ảnh từ nguồn quay.\n"
             L"Hãy chắc chắn cửa sổ không bị thu nhỏ và đang hiển thị nội dung, rồi thử lại.";
-        Stop();
-        DeleteFileW(outputPath_.c_str());
         return E_FAIL;
     }
-
-    if (settings_.audioEnabled) {
-        DWORD pid = settings_.processId;
-        if (pid == 0 && settings_.captureWindow && settings_.hwnd) {
-            GetWindowThreadProcessId(settings_.hwnd, &pid);
-        }
-
-        LoopbackAudio::DataFn onData = [this](const BYTE* data, UINT32 frames, LONGLONG) {
-            OnAudio(data, frames);
-        };
-        LoopbackAudio::TickFn onTick = [this](LONGLONG now) { OnAudioTick(now); };
-
-        if (settings_.systemAudio) {
-            hr = audio_.StartSystem(onData, onTick);
-        } else {
-            if (pid == 0) {
-                lastError_ = L"Không xác định được tiến trình để thu âm thanh.";
-                Stop();
-                DeleteFileW(outputPath_.c_str());
-                return E_FAIL;
-            }
-            hr = audio_.StartProcess(pid, true, onData, onTick);
-        }
-
-        if (FAILED(hr)) {
-            if (!settings_.systemAudio && hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
-                lastError_ =
-                    L"Windows này không hỗ trợ thu âm thanh riêng của ứng dụng.\n"
-                    L"Cần Windows 11 (hoặc Windows 10 build 20348 trở lên).\n"
-                    L"Bạn có thể chọn “Âm thanh hệ thống” hoặc “Không có âm thanh”.";
-            } else {
-                lastError_ = (settings_.systemAudio
-                                  ? L"Không thu được âm thanh hệ thống.\n"
-                                  : L"Không thu được âm thanh của ứng dụng.\n") +
-                             HResultToString(hr);
-            }
-            Stop();
-            DeleteFileW(outputPath_.c_str());
-            return hr;
-        }
-
-        // Align the first audio sample with the first video frame. Audio data
-        // that arrives while this pre-roll is written is skipped (a few ms).
-        LONGLONG base = baseTs_.load();
-        audioWallBase_ = base;
-        LONGLONG elapsed = Now100ns() - base;
-        if (elapsed < 0) elapsed = 0;
-        WriteSilence((UINT64)elapsed * kAudioSampleRate / 10000000ULL);
-        audioActive_ = true;
-    }
-
-    startTick_ = GetTickCount64();
-    recording_ = true;
-    LogLine(L"Recording started: %ux%u @ %u fps, %u bps, audio=%s, path=%ls",
-            outputWidth_.load(), outputHeight_.load(), settings_.fps, bitrate_.load(),
-            !settings_.audioEnabled ? L"none" : (settings_.systemAudio ? L"system" : L"app"),
-            outputPath_.c_str());
     return S_OK;
 }
 
+HRESULT Recorder::StartScene() {
+    if (settings_.scene.layers.size() > 8) {
+        // More overlay windows than this is almost certainly a mistake and the
+        // capture cost would hurt the game.
+        settings_.scene.layers.resize(8);
+    }
+
+    HRESULT hr = scene_.Prepare(d3d_, settings_.scene, 0);
+    if (FAILED(hr)) {
+        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
+            lastError_ = L"Máy này không hỗ trợ Windows Graphics Capture (cần Windows 10 1903 trở lên).";
+        } else if (settings_.scene.HasBackground()) {
+            lastError_ = L"Không mở được cảnh quay.\nHãy kiểm tra lại nền và các cửa sổ trong cảnh."
+                         L"\n" + HResultToString(hr);
+        } else {
+            lastError_ = L"Cảnh chưa có nền. Hãy chọn nền trong tab Cảnh.";
+        }
+        return hr;
+    }
+
+    outputWidth_ = scene_.OutputWidth();
+    outputHeight_ = scene_.OutputHeight();
+    if (outputWidth_ < 32 || outputHeight_ < 32) {
+        lastError_ = L"Vùng quay quá nhỏ.";
+        return E_INVALIDARG;
+    }
+
+    const bool bt709 = outputHeight_ >= 720;
+    hr = composer_.Initialize(d3d_.Device(), d3d_.Context(), outputWidth_, outputHeight_,
+                              settings_.fps, bt709);
+    if (FAILED(hr)) {
+        lastError_ = L"Không khởi tạo được bộ xử lý hình ảnh (video processor).\n" +
+                     HResultToString(hr);
+        return hr;
+    }
+
+    bitrate_ = ComputeBitrate(outputWidth_, outputHeight_, settings_.fps, settings_.quality);
+
+    EncoderConfig config{};
+    config.width = outputWidth_;
+    config.height = outputHeight_;
+    config.fps = settings_.fps;
+    config.bitrate = bitrate_;
+    config.bt709 = bt709;
+    config.audio = settings_.audioEnabled;
+    config.sampleRate = kAudioSampleRate;
+    config.channels = kAudioChannels;
+    config.audioBitrate = 192000;
+
+    hr = writer_.Open(d3d_.Device(), tempPath_, config);
+    if (FAILED(hr)) {
+        lastError_ = L"Không tạo được file video (encoder H.264).\n" + HResultToString(hr);
+        return hr;
+    }
+
+    // The compositor runs on its own thread at the requested frame rate; the
+    // first frame defines the shared video/audio time base.
+    baseTs_ = Now100ns();
+    hr = scene_.Begin(settings_.fps, [this](SceneComposer& composer, LONGLONG ts) {
+        OnSceneFrame(composer, ts);
+    });
+    if (FAILED(hr)) {
+        lastError_ = L"Không bắt đầu được quá trình quay.\n" + HResultToString(hr);
+        return hr;
+    }
+    LogLine(L"Scene sources: %zu (background %ux%u)", settings_.scene.layers.size(),
+            outputWidth_.load(), outputHeight_.load());
+    return S_OK;
+}
+
+HRESULT Recorder::StartAudio() {
+    std::vector<AudioMixer::Source> sources;
+    if (settings_.systemAudio) sources.push_back(AudioMixer::Source{true, 0});
+    for (DWORD pid : settings_.appAudioPids) {
+        sources.push_back(AudioMixer::Source{false, pid});
+    }
+    if (sources.empty()) {
+        DWORD pid = settings_.processId;
+        if (pid == 0 && settings_.captureWindow && settings_.hwnd)
+            GetWindowThreadProcessId(settings_.hwnd, &pid);
+        if (pid != 0) sources.push_back(AudioMixer::Source{false, pid});
+    }
+    if (sources.empty()) {
+        lastError_ = L"Không có nguồn âm thanh nào được chọn.";
+        return E_FAIL;
+    }
+
+    HRESULT hr = mixer_.Start(sources, [this](const BYTE* pcm, UINT32 frames) {
+        OnMixedAudio(pcm, frames);
+    });
+    if (FAILED(hr)) {
+        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
+            lastError_ =
+                L"Windows này không hỗ trợ thu âm thanh riêng của ứng dụng.\n"
+                L"Cần Windows 11 (hoặc Windows 10 build 20348 trở lên).\n"
+                L"Bạn có thể chọn “Âm thanh hệ thống” hoặc “Không có âm thanh”.";
+        } else if (hr == E_FAIL && settings_.appAudioPids.empty()) {
+            lastError_ = L"Không xác định được tiến trình để thu âm thanh.";
+        } else {
+            lastError_ = (settings_.systemAudio ? L"Không thu được âm thanh hệ thống.\n"
+                                                : L"Không thu được âm thanh của ứng dụng.\n") +
+                         HResultToString(hr);
+        }
+        return hr;
+    }
+
+    // Hold the mixer until the pre-roll silence aligns its first sample with
+    // the first video frame, otherwise the two timelines would overlap.
+    mixer_.Pause();
+    LONGLONG base = baseTs_.load();
+    LONGLONG elapsed = Now100ns() - base;
+    if (elapsed < 0) elapsed = 0;
+    WriteSilence((UINT64)elapsed * kAudioSampleRate / 10000000ULL);
+    audioActive_ = true;
+    mixer_.Resume();
+    return S_OK;
+}
+
+void Recorder::StopPipelines() {
+    if (settings_.sceneMode) {
+        scene_.Stop();
+    } else {
+        capture_.Stop();
+    }
+}
+
 void Recorder::Stop() {
+    if (!session_.exchange(false)) return;
+    UINT64 stopStarted = GetTickCount64();
+    LogLine(L"Stopping recording (%llu frames, %llu bytes, paused %llu ms)...",
+            (unsigned long long)framesWritten_.load(),
+            (unsigned long long)FileSize(tempPath_), (unsigned long long)PausedMs());
     UINT64 elapsedMs = ElapsedMs();
     LONGLONG stopTs = Now100ns();
     LONGLONG pausedNs = Paused100ns();
+    const bool hadFrames = framesWritten_.load() > 0;
     recording_ = false;
     paused_ = false;
     audioActive_ = false;
-    audio_.Stop();
-    capture_.Stop();
+
+    mixer_.Stop();
+    UINT64 afterAudio = GetTickCount64();
+    StopPipelines();
+    UINT64 afterCapture = GetTickCount64();
 
     // A static screen produces no new captured frames. Repeat the last frame at
     // stop time so the video covers the whole recording instead of ending early.
-    if (baseTs_.load() != 0 && framesWritten_.load() > 0 && !failed_.load()) {
+    if (baseTs_.load() != 0 && hadFrames && !failed_.load()) {
         UINT fps = settings_.fps ? settings_.fps : 60;
         LONGLONG interval = 10000000LL / (LONGLONG)fps;
         LONGLONG end = stopTs - baseTs_.load() - pausedNs;
         LONGLONG last = lastWrittenTs_.load();
-        if (end > last + interval / 2) {
+        if (end > last + interval / 2 && composer_.LastCanvas()) {
             HRESULT hr = writer_.WriteVideo(d3d_.Context(), composer_.LastCanvas(), end, interval);
             if (FAILED(hr)) {
                 LogLine(L"Final frame write failed: %ls", HResultToString(hr).c_str());
@@ -250,7 +363,33 @@ void Recorder::Stop() {
     }
     baseTs_.store(0);
 
-    writer_.Close();
+    HRESULT hrFinalize = writer_.Close();
+    UINT64 afterFinalize = GetTickCount64();
+
+    bool committed = false;
+    if (!tempPath_.empty()) {
+        if (hadFrames && SUCCEEDED(hrFinalize)) {
+            if (MoveFileExW(tempPath_.c_str(), outputPath_.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                committed = true;
+            } else {
+                DWORD err = GetLastError();
+                lastError_ = L"Không đổi được tên tệp video.\n" + HResultToString(HRESULT_FROM_WIN32(err));
+                LogLine(L"MoveFileEx(%ls -> %ls) failed: err=%lu", tempPath_.c_str(),
+                        outputPath_.c_str(), err);
+            }
+        }
+        if (!committed) {
+            if (hadFrames) {
+                lastError_ = L"Video chưa được hoàn tất nên chưa lưu thành tệp .mp4.\n"
+                             L"Phần dữ liệu còn lại nằm ở:\n" + tempPath_;
+            }
+            // Nothing useful to keep if the capture never produced a frame.
+            if (!hadFrames) DeleteFileW(tempPath_.c_str());
+        }
+    }
+    tempPath_.clear();
+
     composer_.Reset();
     d3d_.Reset();
 
@@ -262,6 +401,23 @@ void Recorder::Stop() {
     pausedTotalMs_ = 0;
     pauseStartMs_ = 0;
     lastDurationMs_ = elapsedMs;
+
+    if (!outputPath_.empty()) {
+        LogLine(L"Recording stopped: %llu frames, %llu dropped, audio ms=%llu, capture ms=%llu, "
+                L"finalize ms=%llu, total ms=%llu, saved=%d, path=%ls",
+                (unsigned long long)framesWritten_.load(),
+                (unsigned long long)framesDropped_.load(),
+                (unsigned long long)(afterAudio - stopStarted),
+                (unsigned long long)(afterCapture - afterAudio),
+                (unsigned long long)(afterFinalize - afterCapture),
+                (unsigned long long)(GetTickCount64() - stopStarted), committed ? 1 : 0,
+                outputPath_.c_str());
+    }
+}
+
+void Recorder::DiscardOutput() {
+    if (!tempPath_.empty()) DeleteFileW(tempPath_.c_str());
+    tempPath_.clear();
 }
 
 void Recorder::Pause() {
@@ -270,6 +426,7 @@ void Recorder::Pause() {
     // never sees "paused with no start time".
     if (pauseStartMs_.exchange(GetTickCount64()) != 0) return;
     paused_.store(true);
+    mixer_.Pause();
     LogLine(L"Recording paused");
 }
 
@@ -279,10 +436,10 @@ void Recorder::Resume() {
     UINT64 now = GetTickCount64();
     UINT64 delta = now > start ? now - start : 0;
     pausedTotalMs_.fetch_add(delta);
-    // The audio clock is aligned to the wall clock, so shift its base by the
-    // paused duration. Otherwise the next tick would insert a long silence.
-    audioWallBase_.fetch_add((LONGLONG)delta * 10000LL);
+    // Timestamps are derived from the wall clock minus the paused time, so the
+    // video and audio timelines stay contiguous across the pause.
     paused_.store(false);
+    mixer_.Resume();
     LogLine(L"Recording resumed (paused %llu ms)", (unsigned long long)delta);
 }
 
@@ -298,6 +455,12 @@ UINT64 Recorder::PausedMs() const {
 
 LONGLONG Recorder::Paused100ns() const {
     return (LONGLONG)PausedMs() * 10000LL;
+}
+
+void Recorder::UpdateScene(const SceneConfig& scene) {
+    if (!settings_.sceneMode) return;
+    settings_.scene = scene;
+    if (scene_.IsRunning()) scene_.UpdateConfig(scene);
 }
 
 void Recorder::OnFrame(ID3D11Texture2D* texture, UINT width, UINT height, LONGLONG timestamp100ns) {
@@ -328,7 +491,45 @@ void Recorder::OnFrame(ID3D11Texture2D* texture, UINT width, UINT height, LONGLO
         framesDropped_++;
         return;
     }
+    WriteFrame(canvas, relative);
+}
 
+void Recorder::OnSceneFrame(SceneComposer& scene, LONGLONG timestamp100ns) {
+    if (failed_.load() || !writer_.IsOpen()) return;
+
+    if (paused_.load()) {
+        // Keep the first frame of the scene cached for the resume point.
+        composer_.Compose(scene.Texture(), scene.OutputWidth(), scene.OutputHeight());
+        return;
+    }
+
+    LONGLONG base = baseTs_.load(std::memory_order_acquire);
+    if (base == 0) {
+        baseTs_.store(timestamp100ns, std::memory_order_release);
+        base = timestamp100ns;
+        if (firstFrameEvent_) SetEvent(firstFrameEvent_);
+    }
+
+    LONGLONG relative = timestamp100ns - base - Paused100ns();
+    if (relative < 0) return;
+
+    ID3D11Texture2D* canvas = composer_.Compose(scene.Texture(), scene.OutputWidth(),
+                                                scene.OutputHeight());
+    if (!canvas) {
+        framesDropped_++;
+        return;
+    }
+    WriteFrame(canvas, relative);
+
+    if (scene_.BackgroundClosed() && !endNotified_.exchange(true)) {
+        targetClosed_ = true;
+        Notify(WM_EC_CAPTURE_ENDED);
+    }
+}
+
+void Recorder::WriteFrame(ID3D11Texture2D* canvas, LONGLONG relative) {
+    UINT fps = settings_.fps ? settings_.fps : 60;
+    LONGLONG interval = 10000000LL / (LONGLONG)fps;
     HRESULT hr = writer_.WriteVideo(d3d_.Context(), canvas, relative, interval);
     if (FAILED(hr)) {
         LogLine(L"WriteVideo failed: %ls", HResultToString(hr).c_str());
@@ -350,6 +551,7 @@ void Recorder::WriteSilence(UINT64 frames) {
     if (frames == 0 || failed_.load()) return;
     static const BYTE zeros[kAudioSampleRate * 4] = {};
     const UINT64 chunkMax = kAudioSampleRate / 4; // 250 ms
+    std::lock_guard<std::mutex> lock(audioMutex_);
     while (frames > 0) {
         UINT32 chunk = (UINT32)std::min<UINT64>(frames, chunkMax);
         HRESULT hr = writer_.WriteAudio(zeros, chunk, AudioTimestamp());
@@ -365,36 +567,19 @@ void Recorder::WriteSilence(UINT64 frames) {
     }
 }
 
-void Recorder::OnAudio(const BYTE* data, UINT32 frames) {
+void Recorder::OnMixedAudio(const BYTE* pcm, UINT32 frames) {
     if (!audioActive_.load() || paused_.load() || failed_.load() || frames == 0) return;
-    if (data) {
-        HRESULT hr = writer_.WriteAudio(data, frames, AudioTimestamp());
-        if (FAILED(hr)) {
-            LogLine(L"WriteAudio failed: %ls", HResultToString(hr).c_str());
-            failed_ = true;
-            lastError_ = L"Lỗi khi ghi âm thanh.\n" + HResultToString(hr);
-            Notify(WM_EC_CAPTURE_ERROR);
-            return;
-        }
-        audioFrames_ += frames;
-    } else {
-        WriteSilence(frames);
-    }
-}
-
-void Recorder::OnAudioTick(LONGLONG now100ns) {
+    std::lock_guard<std::mutex> lock(audioMutex_);
     if (!audioActive_.load() || paused_.load() || failed_.load()) return;
-    LONGLONG base = audioWallBase_.load();
-    if (base == 0) return;
-
-    LONGLONG elapsed = now100ns - base;
-    if (elapsed <= 0) return;
-
-    UINT64 expected = (UINT64)(elapsed * (LONGLONG)kAudioSampleRate / 10000000LL);
-    UINT64 written = audioFrames_.load();
-    const UINT64 threshold = kAudioSampleRate / 4;  // 250 ms
-    const UINT64 margin = kAudioSampleRate / 10;    // 100 ms
-    if (expected > written + threshold) WriteSilence(expected - written - margin);
+    HRESULT hr = writer_.WriteAudio(pcm, frames, AudioTimestamp());
+    if (FAILED(hr)) {
+        LogLine(L"WriteAudio failed: %ls", HResultToString(hr).c_str());
+        failed_ = true;
+        lastError_ = L"Lỗi khi ghi âm thanh.\n" + HResultToString(hr);
+        Notify(WM_EC_CAPTURE_ERROR);
+        return;
+    }
+    audioFrames_ += frames;
 }
 
 void Recorder::Notify(UINT message) {
@@ -411,7 +596,7 @@ UINT64 Recorder::ElapsedMs() const {
 }
 
 UINT64 Recorder::FileBytes() const {
-    return FileSize(outputPath_);
+    return FileSize(tempPath_.empty() ? outputPath_ : tempPath_);
 }
 
 } // namespace ec

@@ -28,11 +28,15 @@ public:
     // Captures the audio of the default playback device (system audio).
     HRESULT StartSystem(DataFn onData, TickFn onTick);
 
+    // Captures the default microphone. The shared-mode client converts the
+    // device format to 48 kHz stereo 16-bit, so the mixer sees one format.
+    HRESULT StartMicrophone(DataFn onData, TickFn onTick);
+
     void Stop();
     bool IsRunning() const { return running_; }
 
 private:
-    HRESULT Initialize(IAudioClient* client, DataFn onData, TickFn onTick);
+    HRESULT Initialize(IAudioClient* client, bool loopback, DataFn onData, TickFn onTick);
     void ThreadProc();
 
     ComPtr<IAudioClient> client_;
@@ -53,6 +57,8 @@ public:
     struct Source {
         bool system = false;
         DWORD pid = 0;
+        // Captures the default microphone instead of a playback loopback.
+        bool mic = false;
     };
     // Called on the mixer thread with interleaved 16-bit stereo at 48 kHz.
     using WriteFn = std::function<void(const BYTE* pcm, UINT32 frames)>;

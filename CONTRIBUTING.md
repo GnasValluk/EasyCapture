@@ -30,11 +30,18 @@ bin\EasyCapture.exe
 
 No automated suite; check your change manually:
 
-1. Record the full screen for 10 s with and without audio.
+1. Record the full screen for 10 s with and without audio, and with the microphone switch on.
 2. Record an app window; minimize it (recording should stop and save).
 3. Pause/resume (F8) a few times: duration matches unpaused time, audio stays in sync.
 4. The HUD must not appear in a full-screen recording.
 5. Switch theme, language, save folder, FPS and quality.
+6. In the scene editor, check layer copy/cut/paste, duplicate, delete, reorder and Ctrl+Z/Ctrl+Y; then confirm the home preview shows the scene.
+7. Configure a stream destination, save/clear a key, and check the home card shows the saved state (key remains in Windows Credential Manager, not `settings.ini`).
+8. Launch `bin\EasyCapture.exe` a second time: the existing window must be focused and only one tray icon/process remains.
+9. Test live streaming locally (needs `ffmpeg`/`ffprobe`, no network):
+   - window 1: `ffmpeg -listen 1 -i rtmp://127.0.0.1:1935/live/test -c copy _tmp\live.flv`
+   - window 2: `bin\EasyCapture.exe --stream rtmp://127.0.0.1:1935/live test --source screen --monitor 0 --audio system --seconds 8`
+   - `ffprobe _tmp\live.flv` must report H.264 High 1920x1080 and AAC 48 kHz stereo, with the first video packet a keyframe.
 
 Headless smoke test (needs `ffmpeg`/`ffprobe`, unlocked desktop):
 
@@ -52,6 +59,9 @@ bin\EasyCapture.exe --preview docs\screenshot-dark.png --preview-theme dark --pr
 bin\EasyCapture.exe --preview docs\scene.png --preview-theme light --preview-lang vi --preview-tab scene --preview-demo
 bin\EasyCapture.exe --preview docs\scene-en.png --preview-theme light --preview-lang en --preview-tab scene --preview-demo
 bin\EasyCapture.exe --preview docs\scene-dark.png --preview-theme dark --preview-lang vi --preview-tab scene --preview-demo
+bin\EasyCapture.exe --preview docs\stream.png --preview-theme light --preview-lang vi --preview-tab stream --preview-demo
+bin\EasyCapture.exe --preview docs\stream-en.png --preview-theme light --preview-lang en --preview-tab stream --preview-demo
+bin\EasyCapture.exe --preview docs\stream-dark.png --preview-theme dark --preview-lang vi --preview-tab stream --preview-demo
 bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-lang vi --preview-tab settings
 bin\EasyCapture.exe --preview docs\settings-en.png --preview-theme light --preview-lang en --preview-tab settings
 bin\EasyCapture.exe --preview docs\settings-dark.png --preview-theme dark --preview-lang vi --preview-tab settings
@@ -103,11 +113,18 @@ bin\EasyCapture.exe
 
 Chưa có bộ test tự động; kiểm tra thủ công các mục sau:
 
-1. Quay toàn màn hình 10 giây, có và không có âm thanh.
+1. Quay toàn màn hình 10 giây, có và không có âm thanh, thử bật công tắc micro.
 2. Quay một cửa sổ; thu nhỏ cửa sổ đó (phải tự dừng và lưu video).
 3. Tạm dừng/tiếp tục (F8) vài lần: thời lượng khớp thời gian không tạm dừng, âm thanh không lệch.
 4. HUD không được xuất hiện trong video quay toàn màn hình.
 5. Đổi chủ đề, ngôn ngữ, thư mục lưu, FPS và chất lượng.
+6. Trong trình sửa cảnh, thử sao chép/cắt/dán lớp, nhân bản, xoá, đổi thứ tự và Ctrl+Z/Ctrl+Y; sau đó kiểm tra khung xem trước ở Home hiển thị đúng cảnh.
+7. Cấu hình đích phát, lưu/xoá key, kiểm tra thẻ đích phát hiển thị trạng thái đã lưu (key nằm trong Windows Credential Manager, không có trong `settings.ini`).
+8. Mở `bin\EasyCapture.exe` lần hai: cửa sổ đang chạy phải được đưa lên trước, chỉ còn một tiến trình/biểu tượng khay.
+9. Thử phát trực tiếp cục bộ (cần `ffmpeg`/`ffprobe`, không cần mạng):
+   - cửa sổ 1: `ffmpeg -listen 1 -i rtmp://127.0.0.1:1935/live/test -c copy _tmp\live.flv`
+   - cửa sổ 2: `bin\EasyCapture.exe --stream rtmp://127.0.0.1:1935/live test --source screen --monitor 0 --audio system --seconds 8`
+   - `ffprobe _tmp\live.flv` phải ra H.264 High 1920x1080 và AAC 48 kHz stereo, gói video đầu tiên là keyframe.
 
 Smoke test headless (cần `ffmpeg`/`ffprobe`, desktop đang mở khoá):
 
@@ -115,7 +132,7 @@ Smoke test headless (cần `ffmpeg`/`ffprobe`, desktop đang mở khoá):
 powershell -ExecutionPolicy Bypass -File tools\smoke.ps1
 ```
 
-Sinh lại icon và ảnh tài liệu: dùng các lệnh ở phần English phía trên (script `tools\make-icon.ps1` và các cờ `--preview`, `--preview-hud`).
+Sinh lại icon và ảnh tài liệu: dùng các lệnh ở phần English phía trên (script `tools\make-icon.ps1` và các cờ `--preview`, `--preview-hud`, `--preview-tab stream`).
 
 ### Quy ước mã nguồn
 

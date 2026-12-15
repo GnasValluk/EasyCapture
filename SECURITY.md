@@ -10,8 +10,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.4.x | ✅ |
-| < 1.4 | ❌ |
+| 1.5.x | ✅ |
+| < 1.5 | ❌ |
 
 Security fixes land in the latest release only.
 
@@ -23,9 +23,9 @@ Include the EasyCapture and Windows versions, reproduction steps, estimated impa
 
 ### Scope
 
-EasyCapture runs fully local: no servers, no telemetry, no network calls. It captures only while the user starts a recording. Config lives in `%LOCALAPPDATA%\EasyCapture\settings.ini`; the log in `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` may contain folder paths, window titles and error codes — review it before sharing.
+EasyCapture runs locally: no servers of ours, no telemetry, no accounts. It captures only while the user starts a recording or live stream. The only outbound network connection is the RTMP stream to the server the user configures, and only while streaming. Config lives in `%LOCALAPPDATA%\EasyCapture\settings.ini`; stream keys are stored in Windows Credential Manager and are never written to the INI, log or command line by the GUI. The log in `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` may contain folder paths, window titles, the RTMP server URL, and error codes — review it before sharing. The headless `--stream <url> <key>` testing flag does place the key on the command line.
 
-Out of scope: video quality, audio sync, and third-party screen-protection/DRM behaviour.
+Out of scope: video quality, audio sync, third-party RTMP server behaviour, and third-party screen-protection/DRM behaviour.
 
 ---
 
@@ -35,8 +35,8 @@ Out of scope: video quality, audio sync, and third-party screen-protection/DRM b
 
 | Phiên bản | Được hỗ trợ |
 | --- | --- |
-| 1.4.x | ✅ |
-| < 1.4 | ❌ |
+| 1.5.x | ✅ |
+| < 1.5 | ❌ |
 
 Chỉ bản phát hành mới nhất nhận bản sửa bảo mật.
 
@@ -48,6 +48,6 @@ Ghi rõ phiên bản EasyCapture và Windows, các bước tái hiện, tác đ�
 
 ### Phạm vi
 
-EasyCapture chạy hoàn toàn cục bộ: không máy chủ, không telemetry, không gọi mạng. Chỉ ghi khi người dùng bắt đầu. Cấu hình tại `%LOCALAPPDATA%\EasyCapture\settings.ini`; log tại `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` có thể chứa đường dẫn, tiêu đề cửa sổ và mã lỗi — kiểm tra trước khi chia sẻ.
+EasyCapture chạy cục bộ: không có máy chủ của chúng tôi, không telemetry, không tài khoản. Chỉ ghi hoặc phát khi người dùng bắt đầu. Kết nối mạng duy nhất là luồng RTMP tới máy chủ người dùng cấu hình và chỉ trong lúc phát trực tiếp. Cấu hình tại `%LOCALAPPDATA%\EasyCapture\settings.ini`; stream key được lưu trong Windows Credential Manager, giao diện không bao giờ ghi key vào INI, log hay dòng lệnh. Log tại `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` có thể chứa đường dẫn, tiêu đề cửa sổ, URL máy chủ RTMP và mã lỗi — kiểm tra trước khi chia sẻ. Cờ thử nghiệm `--stream <url> <key>` không giao diện có đưa key vào dòng lệnh.
 
-Không thuộc phạm vi: chất lượng video, đồng bộ âm thanh, hành vi bảo vệ màn hình/DRM của bên thứ ba.
+Không thuộc phạm vi: chất lượng video, đồng bộ âm thanh, hành vi máy chủ RTMP bên thứ ba và hành vi bảo vệ màn hình/DRM của bên thứ ba.

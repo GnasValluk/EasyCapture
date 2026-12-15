@@ -61,7 +61,8 @@ LoopbackAudio::~LoopbackAudio() {
     Stop();
 }
 
-HRESULT LoopbackAudio::Initialize(IAudioClient* client, DataFn onData, TickFn onTick) {
+HRESULT LoopbackAudio::Initialize(IAudioClient* client, bool loopback, DataFn onData,
+                                  TickFn onTick) {
     client_ = client;
     onData_ = std::move(onData);
     onTick_ = std::move(onTick);
@@ -75,8 +76,9 @@ HRESULT LoopbackAudio::Initialize(IAudioClient* client, DataFn onData, TickFn on
     format.nAvgBytesPerSec = kAudioSampleRate * format.nBlockAlign;
     format.cbSize = 0;
 
-    DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
-                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                  AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if (loopback) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
 
     HRESULT hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format, nullptr);
     if (FAILED(hr)) {
@@ -149,7 +151,7 @@ HRESULT LoopbackAudio::StartProcess(DWORD processId, bool includeChildren, DataF
     ComPtr<IAudioClient> client = handler->Client();
     if (!client) return E_FAIL;
 
-    HRESULT hrInit = Initialize(client.Get(), std::move(onData), std::move(onTick));
+    HRESULT hrInit = Initialize(client.Get(), true, std::move(onData), std::move(onTick));
     if (SUCCEEDED(hrInit))
         LogLine(L"Process loopback capture started (pid=%lu, include children=%d)", processId,
                 includeChildren ? 1 : 0);
@@ -184,7 +186,38 @@ HRESULT LoopbackAudio::StartSystem(DataFn onData, TickFn onTick) {
 
     ComPtr<IAudioClient> client;
     RETURN_IF_FAILED(punk.As(&client));
-    return Initialize(client.Get(), std::move(onData), std::move(onTick));
+    return Initialize(client.Get(), true, std::move(onData), std::move(onTick));
+}
+
+HRESULT LoopbackAudio::StartMicrophone(DataFn onData, TickFn onTick) {
+    Stop();
+
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    RETURN_IF_FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                      IID_PPV_ARGS(&enumerator)));
+
+    ComPtr<IMMDevice> device;
+    RETURN_IF_FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device));
+
+    ComPtr<IUnknown> punk;
+    RETURN_IF_FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &punk));
+
+    {
+        ComPtr<IPropertyStore> props;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props))) {
+            PROPVARIANT name{};
+            PropVariantInit(&name);
+            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) &&
+                name.vt == VT_LPWSTR) {
+                LogLine(L"Microphone capture started on: %ls", name.pwszVal);
+            }
+            PropVariantClear(&name);
+        }
+    }
+
+    ComPtr<IAudioClient> client;
+    RETURN_IF_FAILED(punk.As(&client));
+    return Initialize(client.Get(), false, std::move(onData), std::move(onTick));
 }
 
 void LoopbackAudio::ThreadProc() {
@@ -325,8 +358,12 @@ HRESULT AudioMixer::Start(const std::vector<Source>& sources, WriteFn write) {
     HRESULT lastError = E_FAIL;
 
     std::vector<DWORD> seenPids;
+    bool micAdded = false;
     for (const auto& source : sources) {
-        if (!source.system) {
+        if (source.mic) {
+            if (micAdded) continue;
+            micAdded = true;
+        } else if (!source.system) {
             if (source.pid == 0) continue;
             bool duplicate = false;
             for (DWORD pid : seenPids) {
@@ -350,12 +387,17 @@ HRESULT AudioMixer::Start(const std::vector<Source>& sources, WriteFn write) {
         };
         LoopbackAudio::TickFn onTick = nullptr;
 
-        HRESULT hr = source.system ? channel->capture->StartSystem(push, onTick)
-                                   : channel->capture->StartProcess(source.pid, true, push, onTick);
+        HRESULT hr;
+        if (source.mic)
+            hr = channel->capture->StartMicrophone(push, onTick);
+        else if (source.system)
+            hr = channel->capture->StartSystem(push, onTick);
+        else
+            hr = channel->capture->StartProcess(source.pid, true, push, onTick);
         if (FAILED(hr)) {
             LogLine(L"Audio source failed (%s pid=%lu): %ls",
-                    source.system ? L"system" : L"app", (unsigned long)source.pid,
-                    HResultToString(hr).c_str());
+                    source.mic ? L"mic" : source.system ? L"system" : L"app",
+                    (unsigned long)source.pid, HResultToString(hr).c_str());
             lastError = hr;
             continue;
         }

@@ -31,14 +31,15 @@ echo [2/2] Compiling EasyCapture...
 cl /nologo /std:c++20 /EHsc /O2 /MT /utf-8 /W3 ^
    /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    /I src ^
-   src\audio.cpp src\d3d.cpp src\main.cpp src\mfwriter.cpp src\recorder.cpp ^
-   src\scene.cpp src\util.cpp src\wgc.cpp src\winlist.cpp ^
+   src\audio.cpp src\creds.cpp src\d3d.cpp src\flv.cpp src\live.cpp src\main.cpp ^
+   src\mfwriter.cpp src\recorder.cpp src\rtmp.cpp src\scene.cpp src\util.cpp ^
+   src\wgc.cpp src\winlist.cpp ^
    obj\app.res ^
    /Fo:obj\ /Fe:bin\EasyCapture.exe ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF ^
    user32.lib gdi32.lib gdiplus.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib ^
    d3d11.lib dxgi.lib d3dcompiler.lib mfplat.lib mfuuid.lib mfreadwrite.lib windowsapp.lib ^
-   dwmapi.lib comdlg32.lib
+   dwmapi.lib comdlg32.lib ws2_32.lib advapi32.lib crypt32.lib wmcodecdspuuid.lib
 if errorlevel 1 goto :fail
 
 echo.

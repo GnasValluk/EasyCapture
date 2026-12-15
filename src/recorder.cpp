@@ -37,7 +37,7 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     notifyWnd_ = notifyWnd;
     settings_ = settings;
     outputPath_ = settings.outputPath;
-    tempPath_ = TempOutputPath(outputPath_);
+    tempPath_ = settings.live ? std::wstring() : TempOutputPath(outputPath_);
     lastError_.clear();
     targetClosed_ = false;
     failed_ = false;
@@ -58,13 +58,15 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
     outputHeight_ = 0;
     bitrate_ = 0;
 
-    if (outputPath_.empty()) {
+    if (!settings_.live && outputPath_.empty()) {
         lastError_ = L"Chưa có đường dẫn lưu file.";
         session_ = false;
         return E_INVALIDARG;
     }
-    std::wstring dir = ParentDirectory(outputPath_);
-    if (!dir.empty()) EnsureDirectory(dir);
+    if (!settings_.live) {
+        std::wstring dir = ParentDirectory(outputPath_);
+        if (!dir.empty()) EnsureDirectory(dir);
+    }
 
     firstFrameEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!firstFrameEvent_) {
@@ -101,10 +103,37 @@ HRESULT Recorder::Start(HWND notifyWnd, const RecordSettings& settings) {
         !settings_.audioEnabled ? L"none"
         : settings_.systemAudio ? (settings_.appAudioPids.empty() ? L"system" : L"both")
                                 : L"app";
-    LogLine(L"Recording started: %ux%u @ %u fps, %u bps, audio=%s (%zu sources), scene=%d, "
-            L"path=%ls",
-            outputWidth_.load(), outputHeight_.load(), settings_.fps, bitrate_.load(), audioName,
-            (size_t)mixer_.ChannelCount(), settings_.sceneMode ? 1 : 0, outputPath_.c_str());
+    LogLine(L"%ls started: %ux%u @ %u fps, %u bps, audio=%s%s (%zu sources), scene=%d, %ls=%ls",
+            settings_.live ? L"Live stream" : L"Recording", outputWidth_.load(),
+            outputHeight_.load(), settings_.fps, bitrate_.load(), audioName,
+            settings_.mic ? L"+mic" : L"", (size_t)mixer_.ChannelCount(),
+            settings_.sceneMode ? 1 : 0, settings_.live ? L"url" : L"path",
+            settings_.live ? settings_.liveUrl.c_str() : outputPath_.c_str());
+    return S_OK;
+}
+
+HRESULT Recorder::OpenSink(const EncoderConfig& config) {
+    if (settings_.live) {
+        HRESULT hr = live_.Open(d3d_.Device(), d3d_.Context(), config, settings_.liveUrl,
+                                settings_.liveKey, settings_.liveReconnect);
+        if (FAILED(hr)) {
+            lastError_ = L"Không bắt đầu được phát trực tiếp.\n" + live_.LastError();
+            return hr;
+        }
+        return S_OK;
+    }
+
+    HRESULT hr = writer_.Open(d3d_.Device(), tempPath_, config);
+    if (FAILED(hr)) {
+        lastError_ = L"Không tạo được file video (encoder H.264).\n" + HResultToString(hr);
+        if (!EnsureDirectory(ParentDirectory(outputPath_))) {
+            lastError_ +=
+                L"\nKhông ghi được vào thư mục:\n" + ParentDirectory(outputPath_) +
+                L"\nHãy chọn thư mục khác (ví dụ trong Documents). Nếu Windows Defender "
+                L"“Controlled folder access” đang bật, hãy cho phép EasyCapture.";
+        }
+        return hr;
+    }
     return S_OK;
 }
 
@@ -171,17 +200,8 @@ HRESULT Recorder::StartSingle() {
     config.channels = kAudioChannels;
     config.audioBitrate = 192000;
 
-    hr = writer_.Open(d3d_.Device(), tempPath_, config);
-    if (FAILED(hr)) {
-        lastError_ = L"Không tạo được file video (encoder H.264).\n" + HResultToString(hr);
-        if (!EnsureDirectory(ParentDirectory(outputPath_))) {
-            lastError_ +=
-                L"\nKhông ghi được vào thư mục:\n" + ParentDirectory(outputPath_) +
-                L"\nHãy chọn thư mục khác (ví dụ trong Documents). Nếu Windows Defender "
-                L"“Controlled folder access” đang bật, hãy cho phép EasyCapture.";
-        }
-        return hr;
-    }
+    hr = OpenSink(config);
+    if (FAILED(hr)) return hr;
 
     hr = capture_.Begin();
     if (FAILED(hr)) {
@@ -249,11 +269,8 @@ HRESULT Recorder::StartScene() {
     config.channels = kAudioChannels;
     config.audioBitrate = 192000;
 
-    hr = writer_.Open(d3d_.Device(), tempPath_, config);
-    if (FAILED(hr)) {
-        lastError_ = L"Không tạo được file video (encoder H.264).\n" + HResultToString(hr);
-        return hr;
-    }
+    hr = OpenSink(config);
+    if (FAILED(hr)) return hr;
 
     // The compositor runs on its own thread at the requested frame rate; the
     // first frame defines the shared video/audio time base.
@@ -272,15 +289,16 @@ HRESULT Recorder::StartScene() {
 
 HRESULT Recorder::StartAudio() {
     std::vector<AudioMixer::Source> sources;
-    if (settings_.systemAudio) sources.push_back(AudioMixer::Source{true, 0});
+    if (settings_.systemAudio) sources.push_back(AudioMixer::Source{true, 0, false});
+    if (settings_.mic) sources.push_back(AudioMixer::Source{false, 0, true});
     for (DWORD pid : settings_.appAudioPids) {
-        sources.push_back(AudioMixer::Source{false, pid});
+        sources.push_back(AudioMixer::Source{false, pid, false});
     }
     if (sources.empty()) {
         DWORD pid = settings_.processId;
         if (pid == 0 && settings_.captureWindow && settings_.hwnd)
             GetWindowThreadProcessId(settings_.hwnd, &pid);
-        if (pid != 0) sources.push_back(AudioMixer::Source{false, pid});
+        if (pid != 0) sources.push_back(AudioMixer::Source{false, pid, false});
     }
     if (sources.empty()) {
         lastError_ = L"Không có nguồn âm thanh nào được chọn.";
@@ -329,9 +347,11 @@ void Recorder::StopPipelines() {
 void Recorder::Stop() {
     if (!session_.exchange(false)) return;
     UINT64 stopStarted = GetTickCount64();
-    LogLine(L"Stopping recording (%llu frames, %llu bytes, paused %llu ms)...",
+    LogLine(L"Stopping %ls (%llu frames, %llu bytes, paused %llu ms)...",
+            settings_.live ? L"live stream" : L"recording",
             (unsigned long long)framesWritten_.load(),
-            (unsigned long long)FileSize(tempPath_), (unsigned long long)PausedMs());
+            (unsigned long long)(settings_.live ? live_.Info().bytes : FileSize(tempPath_)),
+            (unsigned long long)PausedMs());
     UINT64 elapsedMs = ElapsedMs();
     LONGLONG stopTs = Now100ns();
     LONGLONG pausedNs = Paused100ns();
@@ -353,21 +373,32 @@ void Recorder::Stop() {
         LONGLONG end = stopTs - baseTs_.load() - pausedNs;
         LONGLONG last = lastWrittenTs_.load();
         if (end > last + interval / 2 && composer_.LastCanvas()) {
-            HRESULT hr = writer_.WriteVideo(d3d_.Context(), composer_.LastCanvas(), end, interval);
-            if (FAILED(hr)) {
-                LogLine(L"Final frame write failed: %ls", HResultToString(hr).c_str());
-            } else {
+            if (settings_.live) {
+                live_.WriteVideo(composer_.LastCanvas(), end);
                 framesWritten_++;
+            } else {
+                HRESULT hr =
+                    writer_.WriteVideo(d3d_.Context(), composer_.LastCanvas(), end, interval);
+                if (FAILED(hr)) {
+                    LogLine(L"Final frame write failed: %ls", HResultToString(hr).c_str());
+                } else {
+                    framesWritten_++;
+                }
             }
         }
     }
     baseTs_.store(0);
 
-    HRESULT hrFinalize = writer_.Close();
+    HRESULT hrFinalize = S_OK;
+    bool committed = false;
+    if (settings_.live) {
+        live_.Close();
+    } else {
+        hrFinalize = writer_.Close();
+    }
     UINT64 afterFinalize = GetTickCount64();
 
-    bool committed = false;
-    if (!tempPath_.empty()) {
+    if (!settings_.live && !tempPath_.empty()) {
         if (hadFrames && SUCCEEDED(hrFinalize)) {
             if (MoveFileExW(tempPath_.c_str(), outputPath_.c_str(),
                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -402,16 +433,18 @@ void Recorder::Stop() {
     pauseStartMs_ = 0;
     lastDurationMs_ = elapsedMs;
 
-    if (!outputPath_.empty()) {
-        LogLine(L"Recording stopped: %llu frames, %llu dropped, audio ms=%llu, capture ms=%llu, "
-                L"finalize ms=%llu, total ms=%llu, saved=%d, path=%ls",
+    if (!outputPath_.empty() || settings_.live) {
+        LogLine(L"%ls stopped: %llu frames, %llu dropped, audio ms=%llu, capture ms=%llu, "
+                L"finalize ms=%llu, total ms=%llu, saved=%d, %ls=%ls",
+                settings_.live ? L"Live stream" : L"Recording",
                 (unsigned long long)framesWritten_.load(),
                 (unsigned long long)framesDropped_.load(),
                 (unsigned long long)(afterAudio - stopStarted),
                 (unsigned long long)(afterCapture - afterAudio),
                 (unsigned long long)(afterFinalize - afterCapture),
                 (unsigned long long)(GetTickCount64() - stopStarted), committed ? 1 : 0,
-                outputPath_.c_str());
+                settings_.live ? L"url" : L"path",
+                settings_.live ? settings_.liveUrl.c_str() : outputPath_.c_str());
     }
 }
 
@@ -464,7 +497,7 @@ void Recorder::UpdateScene(const SceneConfig& scene) {
 }
 
 void Recorder::OnFrame(ID3D11Texture2D* texture, UINT width, UINT height, LONGLONG timestamp100ns) {
-    if (failed_.load() || paused_.load() || !writer_.IsOpen()) return;
+    if (failed_.load() || paused_.load() || !SinkOpen()) return;
 
     LONGLONG base = baseTs_.load(std::memory_order_acquire);
     if (base == 0) {
@@ -495,7 +528,7 @@ void Recorder::OnFrame(ID3D11Texture2D* texture, UINT width, UINT height, LONGLO
 }
 
 void Recorder::OnSceneFrame(SceneComposer& scene, LONGLONG timestamp100ns) {
-    if (failed_.load() || !writer_.IsOpen()) return;
+    if (failed_.load() || !SinkOpen()) return;
 
     if (paused_.load()) {
         // Keep the first frame of the scene cached for the resume point.
@@ -530,6 +563,19 @@ void Recorder::OnSceneFrame(SceneComposer& scene, LONGLONG timestamp100ns) {
 void Recorder::WriteFrame(ID3D11Texture2D* canvas, LONGLONG relative) {
     UINT fps = settings_.fps ? settings_.fps : 60;
     LONGLONG interval = 10000000LL / (LONGLONG)fps;
+    if (settings_.live) {
+        if (live_.Failed()) {
+            failed_ = true;
+            lastError_ = live_.LastError();
+            LogLine(L"Live stream failed: %ls", lastError_.c_str());
+            Notify(WM_EC_CAPTURE_ERROR);
+            return;
+        }
+        live_.WriteVideo(canvas, relative);
+        lastWrittenTs_.store(relative, std::memory_order_relaxed);
+        framesWritten_++;
+        return;
+    }
     HRESULT hr = writer_.WriteVideo(d3d_.Context(), canvas, relative, interval);
     if (FAILED(hr)) {
         LogLine(L"WriteVideo failed: %ls", HResultToString(hr).c_str());
@@ -543,6 +589,14 @@ void Recorder::WriteFrame(ID3D11Texture2D* canvas, LONGLONG relative) {
     framesWritten_++;
 }
 
+HRESULT Recorder::WriteAudioSink(const BYTE* pcm, UINT32 frames, LONGLONG timestamp) {
+    if (settings_.live) {
+        live_.WriteAudio(pcm, frames, timestamp);
+        return S_OK;
+    }
+    return writer_.WriteAudio(pcm, frames, timestamp);
+}
+
 LONGLONG Recorder::AudioTimestamp() const {
     return (LONGLONG)(audioFrames_.load() * 10000000ULL / kAudioSampleRate);
 }
@@ -554,7 +608,7 @@ void Recorder::WriteSilence(UINT64 frames) {
     std::lock_guard<std::mutex> lock(audioMutex_);
     while (frames > 0) {
         UINT32 chunk = (UINT32)std::min<UINT64>(frames, chunkMax);
-        HRESULT hr = writer_.WriteAudio(zeros, chunk, AudioTimestamp());
+        HRESULT hr = WriteAudioSink(zeros, chunk, AudioTimestamp());
         if (FAILED(hr)) {
             LogLine(L"WriteSilence failed: %ls", HResultToString(hr).c_str());
             failed_ = true;
@@ -571,7 +625,7 @@ void Recorder::OnMixedAudio(const BYTE* pcm, UINT32 frames) {
     if (!audioActive_.load() || paused_.load() || failed_.load() || frames == 0) return;
     std::lock_guard<std::mutex> lock(audioMutex_);
     if (!audioActive_.load() || paused_.load() || failed_.load()) return;
-    HRESULT hr = writer_.WriteAudio(pcm, frames, AudioTimestamp());
+    HRESULT hr = WriteAudioSink(pcm, frames, AudioTimestamp());
     if (FAILED(hr)) {
         LogLine(L"WriteAudio failed: %ls", HResultToString(hr).c_str());
         failed_ = true;
@@ -596,6 +650,7 @@ UINT64 Recorder::ElapsedMs() const {
 }
 
 UINT64 Recorder::FileBytes() const {
+    if (settings_.live) return live_.Info().bytes;
     return FileSize(tempPath_.empty() ? outputPath_ : tempPath_);
 }
 

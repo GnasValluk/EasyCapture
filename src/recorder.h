@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "common.h"
 #include "d3d.h"
+#include "live.h"
 #include "mfwriter.h"
 #include "scene.h"
 #include "wgc.h"
@@ -21,12 +22,21 @@ struct RecordSettings {
     DWORD processId = 0;
     bool audioEnabled = true;
     bool systemAudio = false;
+    // Mixes the default microphone into the recording/stream.
+    bool mic = false;
     // Explicit list of processes whose audio is mixed in. Empty keeps the
     // legacy behaviour (audio of the captured window).
     std::vector<DWORD> appAudioPids;
     UINT fps = 60;
     Quality quality = Quality::High;
     std::wstring outputPath;
+
+    // Live streaming: when `live` is true the composed frames and mixed audio
+    // go to an RTMP server instead of an MP4 file. outputPath is unused.
+    bool live = false;
+    bool liveReconnect = true;
+    std::wstring liveUrl;
+    std::wstring liveKey;
 
     // Custom scene: a monitor or window background plus overlay windows.
     bool sceneMode = false;
@@ -55,6 +65,8 @@ public:
     bool IsRecording() const { return recording_; }
     bool IsPaused() const { return paused_; }
     bool IsScene() const { return settings_.sceneMode; }
+    bool IsLive() const { return settings_.live; }
+    LiveInfo LiveStatus() const { return live_.Info(); }
     UINT64 PausedMs() const;
     bool TargetClosed() const { return targetClosed_; }
     const std::wstring& LastError() const { return lastError_; }
@@ -80,6 +92,9 @@ private:
     void WriteFrame(ID3D11Texture2D* canvas, LONGLONG timestamp100ns);
     void OnMixedAudio(const BYTE* pcm, UINT32 frames);
     void WriteSilence(UINT64 frames);
+    HRESULT OpenSink(const EncoderConfig& config);
+    bool SinkOpen() const { return settings_.live ? live_.IsOpen() : writer_.IsOpen(); }
+    HRESULT WriteAudioSink(const BYTE* pcm, UINT32 frames, LONGLONG timestamp);
     LONGLONG AudioTimestamp() const;
     LONGLONG Paused100ns() const;
     void Fail(const std::wstring& message);
@@ -93,6 +108,7 @@ private:
     ScenePipeline scene_;
     AudioMixer mixer_;
     MediaWriter writer_;
+    LiveStreamer live_;
 
     RecordSettings settings_{};
     HWND notifyWnd_ = nullptr;

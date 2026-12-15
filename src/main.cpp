@@ -1,4 +1,5 @@
 #include "common.h"
+#include "creds.h"
 #include "l10n.h"
 #include "recorder.h"
 #include "scene.h"
@@ -24,11 +25,12 @@ namespace {
 const wchar_t* kClassName = L"EasyCaptureMainWindow";
 const wchar_t* kHudClassName = L"EasyCaptureHudWindow";
 const wchar_t* kWindowTitle = L"EasyCapture";
-const wchar_t* kVersion = L"1.4.0";
+const wchar_t* kVersion = L"1.5.0";
 
 constexpr int kHotkeyToggle = 1;
 constexpr int kHotkeyPause = 2;
 constexpr int kHotkeyShow = 3;
+constexpr int kHotkeyLive = 4;
 constexpr UINT_PTR kTimerRecording = 1;
 constexpr UINT_PTR kTimerRefresh = 2;
 constexpr UINT_PTR kTimerBlink = 3;
@@ -41,6 +43,9 @@ constexpr UINT WM_EC_TRAY = WM_APP + 16;
 constexpr UINT WM_EC_PREVIEW_STATE = WM_APP + 17;
 constexpr UINT WM_EC_SOURCES_READY = WM_APP + 18;
 constexpr UINT WM_EC_SETTINGS_SAVED = WM_APP + 19;
+// Sent by a second launch of EasyCapture so the already running instance
+// restores itself from the tray/minimized instead of opening a second tray icon.
+constexpr UINT WM_EC_ACTIVATE = WM_APP + 20;
 
 constexpr UINT kTrayId = 1;
 constexpr UINT kTrayShow = 1001;
@@ -49,14 +54,15 @@ constexpr UINT kTrayPause = 1003;
 constexpr UINT kTrayFolder = 1004;
 constexpr UINT kTraySettings = 1005;
 constexpr UINT kTrayExit = 1006;
+constexpr UINT kTrayLive = 1007;
 
-// Compact launcher layout, logical pixels at 96 dpi. The home window only
-// carries the three things a recording needs: a source, an audio choice and
-// the record button. Everything else lives behind the gear.
-constexpr int kLogicalWidth = 520;
-constexpr int kLogicalHeight = 460;
-constexpr int kMinClientWidth = 460;
-constexpr int kMinClientHeight = 440;
+// Launcher layout, logical pixels at 96 dpi. The custom scene (with its live
+// preview) is the centerpiece; audio, destination and the two actions sit
+// directly under it. Everything else lives behind the gear.
+constexpr int kLogicalWidth = 560;
+constexpr int kLogicalHeight = 700;
+constexpr int kMinClientWidth = 500;
+constexpr int kMinClientHeight = 640;
 
 // The scene editor is the one view that needs room. It keeps the same window,
 // just a larger client area while it is open.
@@ -84,7 +90,9 @@ enum SegSlot {
     SegSwitchMinimize = 5,
     SegSwitchTray = 6,
     SegSceneKey = 7,
-    SegCount = 8,
+    SegSwitchMic = 8,
+    SegStreamTarget = 9,
+    SegCount = 10,
 };
 
 // Segoe Fluent Icons / Segoe MDL2 Assets glyphs.
@@ -108,6 +116,15 @@ constexpr wchar_t kGlyphInfo[] = L"\uE946";
 constexpr wchar_t kGlyphUp[] = L"\uE74A";
 constexpr wchar_t kGlyphDown[] = L"\uE74B";
 constexpr wchar_t kGlyphCheck[] = L"\uE73E";
+constexpr wchar_t kGlyphMic[] = L"\uE720";
+constexpr wchar_t kGlyphWave[] = L"\uE767";
+constexpr wchar_t kGlyphVideo[] = L"\uE714";
+constexpr wchar_t kGlyphGlobe[] = L"\uE774";
+constexpr wchar_t kGlyphCopy[] = L"\uE8C8";
+constexpr wchar_t kGlyphCut[] = L"\uE8C6";
+constexpr wchar_t kGlyphPaste[] = L"\uE77F";
+constexpr wchar_t kGlyphUndo[] = L"\uE7A7";
+constexpr wchar_t kGlyphRedo[] = L"\uE7A6";
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -145,6 +162,24 @@ std::wstring FormatDuration(UINT64 ms) {
 std::wstring FileNameOf(const std::wstring& path) {
     size_t pos = path.find_last_of(L"\\/");
     return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
+std::wstring DefaultStreamUrl(int target) {
+    switch (target) {
+    case 0:
+        return L"rtmp://a.rtmp.youtube.com/live2";
+    case 1:
+        return L"rtmp://live.twitch.tv/app";
+    default:
+        return L"";
+    }
+}
+
+std::wstring TrimSpaces(const std::wstring& text) {
+    size_t start = 0, end = text.size();
+    while (start < end && iswspace(text[start])) ++start;
+    while (end > start && iswspace(text[end - 1])) --end;
+    return text.substr(start, end - start);
 }
 
 struct Theme {
@@ -577,7 +612,7 @@ int GetEncoderClsid(const WCHAR* mime, CLSID* clsid) {
 }
 
 // Tab only survives as the --preview-tab selector for documentation shots.
-enum class Tab { Record, Scene, Settings, Menu };
+enum class Tab { Record, Scene, Settings, Menu, Stream };
 enum class ThemeMode { System, Light, Dark };
 enum class View { Home, Scene };
 
@@ -610,10 +645,24 @@ enum class UiId {
     AudioSystem,
     AudioBoth,
     AudioNone,
+    MicToggle,
+    Destination,
+    Live,
     Record,
     Pause,
     Stop,
     LastFile,
+    StreamDialog,
+    StreamScrim,
+    StreamClose,
+    StreamTargetYoutube,
+    StreamTargetTwitch,
+    StreamTargetCustom,
+    StreamUrl,
+    StreamKey,
+    StreamKeyClear,
+    StreamSave,
+    StreamCancel,
     Back,
     SceneBg,
     SceneAdd,
@@ -626,6 +675,12 @@ enum class UiId {
     SceneUp,
     SceneDown,
     SceneRemove,
+    SceneUndo,
+    SceneRedo,
+    SceneCopy,
+    SceneCut,
+    ScenePaste,
+    SceneDuplicate,
 };
 
 struct Hit {
@@ -704,6 +759,7 @@ private:
     void LayoutScene();
     void LayoutSettings();
     void LayoutSourceMenu();
+    void LayoutStreamDialog();
 
     void Paint(Graphics& g);
     // True when a section of the UI intersects the region currently being
@@ -715,6 +771,7 @@ private:
     void PaintSceneInspector(Graphics& g);
     void PaintSettings(Graphics& g);
     void PaintSourceMenu(Graphics& g);
+    void PaintStreamDialog(Graphics& g);
     void PaintFooter(Graphics& g);
     void EnsureBackbuffer(HDC reference, int width, int height);
 
@@ -742,6 +799,13 @@ private:
     void OnViewChanged();
     void OpenSettings(bool open);
     void OpenSourceMenu(bool open);
+    void OpenStreamDialog(bool startOnSave = false);
+    void CloseStreamDialog();
+    void SelectStreamTarget(int target);
+    void SaveStreamDialog();
+    void ClearStreamKey();
+    void HandleTextChar(wchar_t ch);
+    void PasteIntoTextField();
     void BuildSourceMenu();
     void ActivateMenuRow(int row);
     void EnsureMenuRowVisible(int row);
@@ -770,12 +834,29 @@ private:
     void AddSceneLayer();
     void RemoveSelectedLayer();
     void MoveSelectedLayer(int delta);
+    void ClearSceneLayers();
+    void PushUndoSnapshot();
+    void RestoreLayerSnapshot(const std::vector<SceneLayer>& layers);
+    void UndoLayerEdit();
+    void RedoLayerEdit();
+    void CopySelectedLayer();
+    void CutSelectedLayer();
+    void PasteLayer();
+    void DuplicateSelectedLayer();
     void PushSceneToRecorder();
 
     void ToggleRecording();
+    void ToggleLive();
     void StartRecording();
+    void StartLiveStream();
+    bool BeginCapture(bool live);
     void StopRecording();
     void TogglePause();
+    bool LiveActive() const { return recording_ && liveMode_; }
+    std::wstring CurrentStreamUrl(int target) const;
+    std::wstring StreamSecretTarget(int target) const;
+    bool StreamHasKey(int target) const;
+    const wchar_t* StreamTargetName(int target) const;
     void UpdateStatusText();
     void UpdateTitle();
     void UpdateHover(Hit hit);
@@ -823,6 +904,7 @@ private:
     void ExitApplication();
 
     void UpdatePreview(bool force);
+    void UpdatePreviewVisibility();
     void SyncPreviewScene();
     void StopPreview();
     void StartPreview();
@@ -854,9 +936,11 @@ private:
     Lang lang_ = Lang::Vi;
 
     // Home.
-    RECT rcGear_{}, rcSource_{}, rcSourceTile_{}, rcAudioLabel_{}, rcAudioRow_{},
-        rcAudio_[4]{}, rcTimer_{}, rcRecord_{}, rcPause_{}, rcStop_{}, rcHint_{}, rcFooter_{},
-        rcFooterLink_{};
+    RECT rcGear_{}, rcTitle_{}, rcSceneCard_{}, rcSceneHead_{}, rcSceneSummary_,
+        rcSceneEditBtn_{}, rcHomePreview_{}, rcSource_{}, rcSourceTile_{}, rcDest_, rcDestIcon_{},
+        rcAudioLabel_{}, rcMic_{}, rcMicSwitch_, rcAudioRow_{}, rcAudio_[4]{}, rcLive_{},
+        rcTimer_{}, rcRecord_{}, rcPause_{}, rcStop_{}, rcHint_{}, rcFooter_{}, rcFooterLink_{};
+    RECT rcHomePreviewPlaceholder_{};
 
     // Source flyout.
     RECT rcMenu_{}, rcMenuHeader_{}, rcMenuList_{}, rcMenuRefresh_{}, rcMenuEdit_{};
@@ -871,12 +955,29 @@ private:
         rcSetVersion_{}, rcSetDiv_[3]{};
     bool settingsOpen_ = false;
 
+    // Live stream settings dialog.
+    bool streamDialogOpen_ = false;
+    Spring streamAnim_{};
+    int streamTargetEdit_ = 0;
+    std::wstring streamUrlEdit_;
+    std::wstring streamKeyEdit_;
+    std::wstring streamError_;
+    std::wstring streamUrlDrafts_[3];
+    int streamField_ = 1;  // 0 = URL, 1 = stream key
+    bool streamSelectAll_ = false;
+    bool streamStartOnSave_ = false;
+    RECT rcStreamPanel_{}, rcStreamClose_{}, rcStreamTitle_{}, rcStreamTargetLabel_,
+        rcStreamTarget_{}, rcStreamUrlLabel_{}, rcStreamUrl_{}, rcStreamKeyLabel_,
+        rcStreamKey_{}, rcStreamNote_{}, rcStreamError_{}, rcStreamClear_{}, rcStreamSave_,
+        rcStreamCancel_{};
+
     // Scene editor (member names kept in sync with the scene helpers).
     RECT rcBack_{}, rcSceneTitle_{}, rcSceneBgBtn_{}, rcSceneAdd_{}, rcSceneClear_{},
         rcSceneCanvasCard_{}, rcSceneCanvas_{}, sceneView_{}, rcInspector_{}, rcLayerLabel_{},
         rcLayerList_{}, rcSceneOpacity_{}, rcSceneOpacityLabel_{}, rcSceneKeyLabel_{},
         rcSceneKey_, rcSceneAudio_, rcLayerUp_, rcLayerDown_, rcSceneRemove_, rcSceneHint_{},
-        rcSceneEmpty_{};
+        rcSceneEmpty_{}, rcLayerActions_{}, rcLayerUndo_{}, rcLayerRedo_{}, rcLayerCopy_{},
+        rcLayerCut_{}, rcLayerPaste_{}, rcLayerDuplicate_{};
 
     bool screenMode_ = false;
     bool sceneMode_ = false;
@@ -887,6 +988,9 @@ private:
     bool highQuality_ = true;
     bool minimizeOnStart_ = true;
     bool closeToTray_ = true;
+    bool mic_ = false;
+    int streamTarget_ = 0;
+    std::wstring streamUrls_[3];
     std::wstring folder_;
 
     std::vector<AppWindow> windows_;
@@ -898,6 +1002,8 @@ private:
     bool starting_ = false;
     bool recording_ = false;
     bool stopping_ = false;
+    bool liveMode_ = false;
+    bool liveEnded_ = false;
     bool closeRequested_ = false;
     UINT64 savingStartedMs_ = 0;
     bool paused_ = false;
@@ -949,6 +1055,11 @@ private:
     SceneConfig scene_;
     int selectedLayer_ = -1;
     int layerScroll_ = 0;
+    std::vector<SceneLayer> layerClipboard_;
+    std::vector<std::vector<SceneLayer>> undoStack_;
+    std::vector<std::vector<SceneLayer>> redoStack_;
+    bool dragUndoPushed_ = false;
+    bool opacityUndoPushed_ = false;
 
     // Canvas drag: 0 = none, 1 = move, 2..5 = resize (tl, tr, br, bl).
     int dragLayer_ = -1;
@@ -1093,6 +1204,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 
         SetTimer(hwnd_, kTimerRefresh, 3000, nullptr);
         RegisterHotKey(hwnd_, kHotkeyToggle, MOD_NOREPEAT, VK_F9);
+        RegisterHotKey(hwnd_, kHotkeyLive, MOD_NOREPEAT, VK_F10);
         RegisterHotKey(hwnd_, kHotkeyPause, MOD_NOREPEAT, VK_F8);
         // Summon EasyCapture from anywhere while it sits in the tray, the same
         // way Win+Shift+S brings up Snipping Tool.
@@ -1105,7 +1217,18 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case WM_SIZE:
         Layout();
+        if (wParam == SIZE_MINIMIZED)
+            StopPreview();
+        else if (!IsIconic(hwnd_))
+            UpdatePreviewVisibility();
         InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_SHOWWINDOW:
+        if (wParam) {
+            if (!IsIconic(hwnd_)) UpdatePreviewVisibility();
+        } else {
+            StopPreview();
+        }
         return 0;
     case WM_ERASEBKGND:
         return 1;
@@ -1195,7 +1318,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             ScreenToClient(hwnd_, &pt);
             Hit hit = HitTest(pt);
             bool clickable = hit.id != UiId::None && hit.id != UiId::SettingsPanel &&
-                             hit.id != UiId::SettingsScrim;
+                             hit.id != UiId::SettingsScrim && hit.id != UiId::StreamDialog &&
+                             hit.id != UiId::StreamScrim;
             bool drag = hit.id == UiId::SceneCanvas && hit.row >= 0;
             SetCursor(LoadCursorW(nullptr, (clickable || drag) ? IDC_HAND : IDC_ARROW));
             return TRUE;
@@ -1236,10 +1360,26 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         SetFocus(hwnd_);
         mouseDown_ = true;
         Hit hit = HitTest(pt);
+        if (hit.id == UiId::StreamScrim) {
+            CloseStreamDialog();
+            pressed_ = UiId::None;
+            return 0;
+        }
         if (hit.id != UiId::None && hit.id != UiId::SettingsPanel &&
-            hit.id != UiId::SettingsScrim)
+            hit.id != UiId::SettingsScrim && hit.id != UiId::StreamDialog &&
+            hit.id != UiId::StreamScrim)
             focused_ = hit.id;
         pressed_ = hit.id;
+
+        if (hit.id == UiId::StreamUrl) {
+            streamField_ = 0;
+            streamSelectAll_ = true;
+            InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        } else if (hit.id == UiId::StreamKey) {
+            streamField_ = 1;
+            streamSelectAll_ = true;
+            InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        }
 
         if ((hit.id == UiId::MenuRow || hit.id == UiId::MenuSceneEdit) && hit.row >= 0)
             menuFocus_ = hit.row;
@@ -1265,6 +1405,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     dragStartPt_ = pt;
                     dragStartRect_ = scene_.layers[index].rect;
                     dragStartCanvas_ = sceneView_;
+                    PushUndoSnapshot();
+                    dragUndoPushed_ = true;
                     SetCapture(hwnd_);
                 }
             } else {
@@ -1273,6 +1415,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         } else if (hit.id == UiId::SceneOpacity) {
             if (!recording_ && selectedLayer_ >= 0 &&
                 selectedLayer_ < (int)scene_.layers.size()) {
+                PushUndoSnapshot();
+                opacityUndoPushed_ = true;
                 draggingOpacity_ = true;
                 SetCapture(hwnd_);
                 int width = rcSceneOpacity_.right - rcSceneOpacity_.left;
@@ -1286,6 +1430,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (!recording_ && selectedLayer_ >= 0 &&
                 selectedLayer_ < (int)scene_.layers.size()) {
                 int index = SegmentIndex(rcSceneKey_, 4, pt);
+                PushUndoSnapshot();
                 scene_.layers[selectedLayer_].key = index;
                 SaveScene();
                 PushSceneToRecorder();
@@ -1295,6 +1440,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             pressed_ = UiId::None;
             return 0;
         } else if (hit.id == UiId::SettingsPanel) {
+            pressed_ = UiId::None;
+        } else if (hit.id == UiId::StreamDialog) {
             pressed_ = UiId::None;
         }
         StartAnimations();
@@ -1313,7 +1460,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             dragMode_ = 0;
             dragLayer_ = -1;
             draggingOpacity_ = false;
+            dragUndoPushed_ = false;
+            opacityUndoPushed_ = false;
             if (GetCapture() == hwnd_) ReleaseCapture();
+            if (view_ == View::Scene) SyncPreviewScene();
             PushSceneToRecorder();
             StartAnimations();
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1334,10 +1484,45 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         dragMode_ = 0;
         dragLayer_ = -1;
         draggingOpacity_ = false;
+        dragUndoPushed_ = false;
+        opacityUndoPushed_ = false;
         return 0;
     case WM_KEYDOWN: {
         focusVisible_ = true;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+
+        if (streamDialogOpen_) {
+            if (wParam == VK_ESCAPE) {
+                CloseStreamDialog();
+            } else if (wParam == VK_RETURN) {
+                if (focused_ == UiId::StreamCancel || focused_ == UiId::StreamClose)
+                    Activate(focused_);
+                else
+                    SaveStreamDialog();
+            } else if (wParam == VK_TAB) {
+                MoveFocus(shift ? -1 : 1);
+                if (focused_ == UiId::StreamUrl) streamField_ = 0;
+                else if (focused_ == UiId::StreamKey) streamField_ = 1;
+                streamSelectAll_ = false;
+                InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+            } else if (ctrl && wParam == 'V') {
+                PasteIntoTextField();
+            } else if (ctrl && wParam == 'A') {
+                if (focused_ == UiId::StreamUrl || focused_ == UiId::StreamKey) {
+                    streamField_ = focused_ == UiId::StreamUrl ? 0 : 1;
+                    streamSelectAll_ = true;
+                    InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+                }
+            } else if (wParam == VK_BACK || wParam == VK_DELETE) {
+                HandleTextChar(L'\b');
+            } else if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP ||
+                       wParam == VK_DOWN) {
+                HandleArrowKey((int)wParam);
+            }
+            return 0;
+        }
+
         if (wParam == VK_ESCAPE) {
             if (sourceMenuOpen_) {
                 OpenSourceMenu(false);
@@ -1368,6 +1553,39 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             if (wParam == VK_TAB) return 0;
         }
+        if (view_ == View::Scene && !recording_ && !starting_ && !stopping_) {
+            if (ctrl && !(GetKeyState(VK_MENU) & 0x8000)) {
+                switch (wParam) {
+                case 'Z':
+                    if (shift)
+                        RedoLayerEdit();
+                    else
+                        UndoLayerEdit();
+                    return 0;
+                case 'Y':
+                    RedoLayerEdit();
+                    return 0;
+                case 'C':
+                    CopySelectedLayer();
+                    return 0;
+                case 'X':
+                    CutSelectedLayer();
+                    return 0;
+                case 'V':
+                    PasteLayer();
+                    return 0;
+                case 'D':
+                    DuplicateSelectedLayer();
+                    return 0;
+                default:
+                    break;
+                }
+            }
+            if (wParam == VK_DELETE) {
+                RemoveSelectedLayer();
+                return 0;
+            }
+        }
         if (wParam == VK_TAB) {
             MoveFocus(shift ? -1 : 1);
             return 0;
@@ -1383,10 +1601,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         break;
     }
     case WM_CHAR:
+        if (streamDialogOpen_) {
+            HandleTextChar((wchar_t)wParam);
+            return 0;
+        }
         break;
     case WM_HOTKEY:
         if (wParam == kHotkeyToggle) {
             ToggleRecording();
+        } else if (wParam == kHotkeyLive) {
+            ToggleLive();
         } else if (wParam == kHotkeyPause) {
             TogglePause();
         } else if (wParam == kHotkeyShow) {
@@ -1398,7 +1622,12 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             UpdateStatusText();
             UpdateTitle();
             if (recording_) UpdateHud();
-            UpdateWindow(hwnd_);
+            if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+                RECT footer = rcFooter_;
+                InflateRect(&footer, S(2), S(2));
+                InvalidateRect(hwnd_, &footer, FALSE);
+                if (recording_) InvalidateRect(hwnd_, &rcTimer_, FALSE);
+            }
         } else if (wParam == kTimerBlink && recording_) {
             blinkOn_ = !blinkOn_;
             UpdateHud();
@@ -1438,10 +1667,14 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             recording_ = true;
             paused_ = false;
             blinkOn_ = true;
-            focused_ = UiId::Record;
-            lastFile_.clear();
+            focused_ = liveMode_ ? UiId::Live : UiId::Record;
+            if (liveMode_) lastFile_.clear();
             settingsOpen_ = false;
             sourceMenuOpen_ = false;
+            if (streamDialogOpen_) {
+                streamDialogOpen_ = false;
+                streamAnim_.Reset(0.0f);
+            }
             SetTimer(hwnd_, kTimerRecording, 200, nullptr);
             SetTimer(hwnd_, kTimerBlink, 500, nullptr);
             hudTarget_ = TargetName();
@@ -1459,8 +1692,11 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             Layout();
             InvalidateRect(hwnd_, nullptr, FALSE);
         } else {
+            liveMode_ = false;
+            liveEnded_ = false;
             statusText_ = L().errStart;
             InvalidateRect(hwnd_, nullptr, FALSE);
+            UpdatePreviewVisibility();
             std::wstring error = recorder_.LastError();
             if (error.empty())
                 error = std::wstring(L().errStart) + L"\n" +
@@ -1475,28 +1711,40 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case WM_EC_STOP_DONE: {
         if (stopThread_.joinable()) stopThread_.join();
+        bool wasLive = liveMode_;
         stopping_ = false;
+        if (wasLive) {
+            liveEnded_ = true;
+            liveMode_ = false;
+        }
         KillTimer(hwnd_, kTimerRecording);
 
         std::wstring finalizeError = recorder_.LastError();
-        lastFile_ = recorder_.OutputPath();
-        if (lastFile_.empty() || !FileExists(lastFile_)) lastFile_.clear();
+        if (wasLive) {
+            lastFile_.clear();
+        } else {
+            lastFile_ = recorder_.OutputPath();
+            if (lastFile_.empty() || !FileExists(lastFile_)) lastFile_.clear();
+        }
 
         UpdateStatusText();
         UpdateTitle();
         UpdateTrayTip();
         Layout();
+        UpdatePreviewVisibility();
         InvalidateRect(hwnd_, nullptr, FALSE);
 
-        if (!pendingMessage_.empty() || (lastFile_.empty() && !finalizeError.empty())) {
+        if (!pendingMessage_.empty() ||
+            (!wasLive && lastFile_.empty() && !finalizeError.empty())) {
             std::wstring text;
             text.swap(pendingMessage_);
-            if (lastFile_.empty() && !finalizeError.empty()) {
+            if (!wasLive && lastFile_.empty() && !finalizeError.empty()) {
                 if (!text.empty()) text += L"\n\n";
                 text += finalizeError;
             }
             MessageBoxW(hwnd_, text.c_str(), kWindowTitle,
-                        lastFile_.empty() ? (MB_OK | MB_ICONERROR) : (MB_OK | MB_ICONINFORMATION));
+                        (wasLive || lastFile_.empty()) ? (MB_OK | MB_ICONERROR)
+                                                       : (MB_OK | MB_ICONINFORMATION));
         }
 
         if (closeRequested_) {
@@ -1508,7 +1756,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_EC_CAPTURE_ENDED:
         if (recording_ && !stopping_) {
             std::wstring message = recorder_.LastError();
-            pendingMessage_ = message.empty() ? std::wstring(L().errClosed) : message;
+            pendingMessage_ = message.empty()
+                                  ? std::wstring(liveMode_ ? L().errCapture : L().errClosed)
+                                  : message;
             StopRecording();
         }
         return 0;
@@ -1521,7 +1771,17 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_EC_PREVIEW_FRAME:
     case WM_EC_PREVIEW_STATE:
-        if (view_ == View::Scene && !recording_) InvalidateRect(hwnd_, &sceneView_, FALSE);
+        if (!recording_ && !stopping_) {
+            if (view_ == View::Scene)
+                InvalidateRect(hwnd_, &sceneView_, FALSE);
+            else if (view_ == View::Home && sceneMode_)
+                InvalidateRect(hwnd_, &rcHomePreview_, FALSE);
+        }
+        return 0;
+    case WM_EC_ACTIVATE:
+        ShowFromTray();
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        SetForegroundWindow(hwnd_);
         return 0;
     case WM_EC_SOURCES_READY: {
         std::vector<AppWindow> list;
@@ -1586,8 +1846,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 ShowWindow(hwnd_, SW_RESTORE);
                 SetForegroundWindow(hwnd_);
             }
-            int answer = MessageBoxW(hwnd_, L().confirmStop, kWindowTitle,
-                                     MB_YESNO | MB_ICONQUESTION);
+            int answer = MessageBoxW(hwnd_, liveMode_ ? L().liveStop : L().confirmStop,
+                                     kWindowTitle, MB_YESNO | MB_ICONQUESTION);
             if (answer != IDYES) return 0;
             closeRequested_ = true;
             StopRecording();
@@ -1603,6 +1863,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd_, kTimerSave);
         saveTimerRunning_ = false;
         UnregisterHotKey(hwnd_, kHotkeyToggle);
+        UnregisterHotKey(hwnd_, kHotkeyLive);
         UnregisterHotKey(hwnd_, kHotkeyPause);
         UnregisterHotKey(hwnd_, kHotkeyShow);
         FlushPendingWrites();
@@ -1796,6 +2057,7 @@ void App::Layout() {
     LayoutScene();
     LayoutSettings();
     if (sourceMenuOpen_) LayoutSourceMenu();
+    if (streamDialogOpen_) LayoutStreamDialog();
 }
 
 void App::LayoutHome() {
@@ -1806,17 +2068,58 @@ void App::LayoutHome() {
     int x1 = W - S(kMargin);
     if (x1 - x0 < S(200)) return;
 
-    rcGear_ = {x1 - S(32), S(12), x1, S(44)};
+    rcGear_ = {x1 - S(32), S(8), x1, S(40)};
+    rcTitle_ = {x0, S(8), rcGear_.left - S(8), S(40)};
 
-    rcSource_ = {x0, S(52), x1, S(52) + S(140)};
-    int tile = S(76);
-    int tileTop = rcSource_.top + ((rcSource_.bottom - rcSource_.top) - tile) / 2;
-    rcSourceTile_ = {rcSource_.left + S(18), tileTop, rcSource_.left + S(18) + tile,
-                     tileTop + tile};
+    // ---- Custom scene card: the visual centerpiece -----------------------
+    int cardTop = S(48);
+    int pad = S(12);
+    int innerX0 = x0 + pad;
+    int innerX1 = x1 - pad;
+    int innerW = innerX1 - innerX0;
 
-    rcAudioLabel_ = {x0 + S(2), rcSource_.bottom + S(14), x1, rcSource_.bottom + S(30)};
-    rcAudioRow_ = {x0, rcAudioLabel_.bottom + S(4), x1, rcAudioLabel_.bottom + S(4) + S(36)};
+    rcSceneHead_ = {innerX0, cardTop + pad, innerX1, cardTop + pad + S(28)};
+    int editW = S(128);
+    rcSceneEditBtn_ = {innerX1 - editW, rcSceneHead_.top + S(2), innerX1,
+                       rcSceneHead_.top + S(28)};
+    rcSceneSummary_ = {innerX0, rcSceneHead_.bottom + S(2), innerX1,
+                       rcSceneHead_.bottom + S(18)};
 
+    int prevTop = rcSceneSummary_.bottom + S(6);
+    int prevW = innerW;
+    int prevH = (int)std::lround((double)prevW * 9.0 / 16.0);
+    // Leave room for the controls and footer when the window is shorter than
+    // its default height (e.g. on a 768p laptop display).
+    int maxPrevH = H - S(403);
+    if (maxPrevH > S(110) && prevH > maxPrevH) {
+        prevH = maxPrevH;
+        prevW = (int)std::lround((double)prevH * 16.0 / 9.0);
+    }
+    int prevLeft = innerX0 + (innerW - prevW) / 2;
+    rcHomePreview_ = {prevLeft, prevTop, prevLeft + prevW, prevTop + prevH};
+
+    rcSource_ = {innerX0, rcHomePreview_.bottom + S(8), innerX1,
+                 rcHomePreview_.bottom + S(8) + S(32)};
+    int tile = S(24);
+    rcSourceTile_ = {rcSource_.left + S(8), (rcSource_.top + rcSource_.bottom - tile) / 2,
+                     rcSource_.left + S(8) + tile, (rcSource_.top + rcSource_.bottom + tile) / 2};
+
+    rcSceneCard_ = {x0, cardTop, x1, rcSource_.bottom + pad};
+
+    // ---- Destination -----------------------------------------------------
+    int destTop = rcSceneCard_.bottom + S(8);
+    rcDest_ = {x0, destTop, x1, destTop + S(54)};
+    int iconSide = S(34);
+    rcDestIcon_ = {x0 + S(12), destTop + (S(54) - iconSide) / 2, x0 + S(12) + iconSide,
+                   destTop + (S(54) + iconSide) / 2};
+
+    // ---- Audio + microphone ---------------------------------------------
+    int audioTop = rcDest_.bottom + S(8);
+    rcAudioLabel_ = {x0 + S(2), audioTop, x0 + S(160), audioTop + S(20)};
+    rcMic_ = {x1 - S(108), audioTop - S(1), x1, audioTop + S(21)};
+    rcMicSwitch_ = {x1 - S(36), audioTop, x1, audioTop + S(20)};
+
+    rcAudioRow_ = {x0, audioTop + S(24), x1, audioTop + S(24) + S(32)};
     int audioCount = AudioOptionCount();
     int audioWidth = rcAudioRow_.right - rcAudioRow_.left;
     for (int i = 0; i < 4; ++i) {
@@ -1827,27 +2130,37 @@ void App::LayoutHome() {
         rcAudio_[i] = {left, rcAudioRow_.top, right, rcAudioRow_.bottom};
     }
 
-    int areaTop = rcAudioRow_.bottom + S(24);
-    rcTimer_ = {x0, areaTop, x1, areaTop + S(28)};
+    // ---- Actions ---------------------------------------------------------
+    int areaTop = rcAudioRow_.bottom + S(10);
+    bool live = (recording_ || stopping_) && liveMode_;
     if (recording_) {
-        int gap = S(10);
-        int half = (x1 - x0 - gap) / 2;
-        rcPause_ = {x0, areaTop + S(36), x0 + half, areaTop + S(36) + S(46)};
-        rcStop_ = {x0 + half + gap, rcPause_.top, x1, rcPause_.bottom};
+        rcTimer_ = {x0, areaTop, x1, areaTop + S(24)};
+        if (live) {
+            rcStop_ = {x0, areaTop + S(32), x1, areaTop + S(32) + S(46)};
+            rcPause_ = RECT{};
+        } else {
+            int gap = S(10);
+            int half = (x1 - x0 - gap) / 2;
+            rcPause_ = {x0, areaTop + S(32), x0 + half, areaTop + S(32) + S(46)};
+            rcStop_ = {x0 + half + gap, rcPause_.top, x1, rcPause_.bottom};
+        }
         rcRecord_ = RECT{};
+        rcLive_ = RECT{};
     } else {
-        rcRecord_ = {x0, areaTop, x1, areaTop + S(52)};
-        rcPause_ = RECT{};
-        rcStop_ = RECT{};
+        int gap = S(10);
+        int total = x1 - x0;
+        int liveW = (total - gap) * 56 / 100;
+        int actionH = S(46);
+        rcLive_ = {x0, areaTop, x0 + liveW, areaTop + actionH};
+        rcRecord_ = {x0 + liveW + gap, areaTop, x1, areaTop + actionH};
+        rcTimer_ = rcPause_ = rcStop_ = RECT{};
     }
 
-    // The hotkey footnote sits under the primary action, at the same place in
-    // both states so nothing jumps when recording starts.
-    int hintTop = areaTop + S(96);
-    rcHint_ = {x0, hintTop, x1, hintTop + S(18)};
+    int actionsBottom = recording_ ? (live ? rcStop_.bottom : rcPause_.bottom) : rcLive_.bottom;
+    rcHint_ = {x0, actionsBottom + S(6), x1, actionsBottom + S(6) + S(16)};
 
-    rcFooter_ = {x0, H - S(36), x1, H - S(12)};
-    rcFooterLink_ = {x1 - S(116), rcFooter_.top, x1, rcFooter_.bottom};
+    rcFooter_ = {x0, H - S(32), x1, H - S(10)};
+    rcFooterLink_ = {x1 - S(112), rcFooter_.top, x1, rcFooter_.bottom};
 }
 
 void App::LayoutSettings() {
@@ -1969,10 +2282,10 @@ void App::LayoutScene() {
     int count = (int)scene_.layers.size();
     int visible = std::clamp(count, 0, 4);
     int listH = visible > 0 ? visible * S(44) + S(4) : S(56);
-    int maxListH = (rcInspector_.bottom - iy) - S(250);
+    int maxListH = (rcInspector_.bottom - iy) - S(292);
     if (maxListH > S(44)) listH = std::min(listH, maxListH);
     rcLayerList_ = {ix0 - S(6), iy, ix1 + S(6), iy + listH};
-    iy = rcLayerList_.bottom + S(14);
+    iy = rcLayerList_.bottom + S(12);
 
     int maxScroll = std::max(0, count - std::max(1, listH / S(44)));
     layerScroll_ = std::clamp(layerScroll_, 0, maxScroll);
@@ -1982,25 +2295,49 @@ void App::LayoutScene() {
         rcSceneOpacityLabel_ = {ix0, iy, ix1, iy + S(16)};
         iy += S(20);
         rcSceneOpacity_ = {ix0, iy, ix1, iy + S(22)};
-        iy += S(32);
+        iy += S(30);
 
         rcSceneKeyLabel_ = {ix0, iy, ix1, iy + S(16)};
         iy += S(20);
-        rcSceneKey_ = {ix0, iy, ix1, iy + S(28)};
-        iy += S(38);
+        rcSceneKey_ = {ix0, iy, ix1, iy + S(26)};
+        iy += S(36);
 
-        rcSceneAudio_ = {ix1 - S(44), iy, ix1, iy + S(24)};
-        iy += S(34);
+        rcSceneAudio_ = {ix1 - S(44), iy, ix1, iy + S(22)};
+        iy += S(30);
 
-        rcSceneRemove_ = {ix1 - S(32), iy, ix1, iy + S(32)};
-        rcLayerDown_ = {rcSceneRemove_.left - S(6) - S(32), iy, rcSceneRemove_.left - S(6),
-                        iy + S(32)};
-        rcLayerUp_ = {rcLayerDown_.left - S(6) - S(32), iy, rcLayerDown_.left - S(6), iy + S(32)};
-        rcSceneEmpty_ = RECT{};
+        rcSceneRemove_ = {ix1 - S(30), iy, ix1, iy + S(30)};
+        rcLayerDown_ = {rcSceneRemove_.left - S(6) - S(30), iy, rcSceneRemove_.left - S(6),
+                        iy + S(30)};
+        rcLayerUp_ = {rcLayerDown_.left - S(6) - S(30), iy, rcLayerDown_.left - S(6), iy + S(30)};
+        iy += S(30) + S(8);
     } else {
         rcSceneOpacityLabel_ = rcSceneOpacity_ = rcSceneKeyLabel_ = rcSceneKey_ =
             rcSceneAudio_ = rcSceneRemove_ = rcLayerDown_ = rcLayerUp_ = RECT{};
-        rcSceneEmpty_ = {ix0, iy, ix1, iy + S(60)};
+    }
+
+    // Layer clipboard / history toolbar.
+    int btn = std::max(S(24), std::min(S(30), (ix1 - ix0 - S(5) * S(4)) / 6));
+    int step = btn + S(4);
+    if (step * 6 - S(4) > ix1 - ix0) step = (ix1 - ix0 + S(4)) / 6;
+    int bx = ix0;
+    auto nextBtn = [&]() {
+        RECT r{bx, iy, bx + btn, iy + btn};
+        bx += step;
+        return r;
+    };
+    rcLayerUndo_ = nextBtn();
+    rcLayerRedo_ = nextBtn();
+    rcLayerCopy_ = nextBtn();
+    rcLayerCut_ = nextBtn();
+    rcLayerPaste_ = nextBtn();
+    rcLayerDuplicate_ = nextBtn();
+    rcLayerActions_ = {ix0, iy, ix1, iy + btn};
+    iy += btn + S(8);
+
+    if (SelectedLayerIndex() >= 0) {
+        rcSceneEmpty_ = RECT{};
+    } else {
+        rcSceneEmpty_ = {ix0, iy, ix1, iy + S(48)};
     }
 }
 
@@ -2026,6 +2363,51 @@ void App::LayoutSourceMenu() {
 
     int maxScroll = std::max(0, count - visible);
     menuScroll_ = std::clamp(menuScroll_, 0, maxScroll);
+}
+
+void App::LayoutStreamDialog() {
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int W = rc.right, H = rc.bottom;
+    int pw = std::min(W - S(32), S(448));
+    if (pw < S(280)) pw = S(280);
+    int ph = S(352);
+    int left = (W - pw) / 2;
+    int top = std::max(S(12), (H - ph) / 2);
+    rcStreamPanel_ = {left, top, left + pw, top + ph};
+
+    int x0 = rcStreamPanel_.left + S(20);
+    int x1 = rcStreamPanel_.right - S(20);
+    int y = rcStreamPanel_.top + S(16);
+
+    rcStreamTitle_ = {x0, y, x1 - S(38), y + S(32)};
+    rcStreamClose_ = {x1 - S(32), y, x1, y + S(32)};
+    y += S(32) + S(8);
+
+    rcStreamTargetLabel_ = {x0, y, x1, y + S(16)};
+    y += S(16) + S(4);
+    rcStreamTarget_ = {x0, y, x1, y + S(32)};
+    y += S(32) + S(12);
+
+    rcStreamUrlLabel_ = {x0, y, x1, y + S(16)};
+    y += S(16) + S(4);
+    rcStreamUrl_ = {x0, y, x1, y + S(34)};
+    y += S(34) + S(12);
+
+    rcStreamKeyLabel_ = {x0, y, x1 - S(90), y + S(18)};
+    rcStreamClear_ = {x1 - S(82), y - S(2), x1, y + S(18)};
+    y += S(20) + S(2);
+    rcStreamKey_ = {x0, y, x1, y + S(34)};
+    y += S(34) + S(6);
+
+    rcStreamNote_ = {x0, y, x1, y + S(16)};
+    y += S(18);
+    rcStreamError_ = {x0, y, x1, y + S(16)};
+    y += S(20);
+
+    rcStreamSave_ = {x1 - S(92), y, x1, y + S(34)};
+    rcStreamCancel_ = {rcStreamSave_.left - S(8) - S(86), y, rcStreamSave_.left - S(8),
+                       y + S(34)};
 }
 
 void App::EnsureBackbuffer(HDC reference, int width, int height) {
@@ -2086,6 +2468,19 @@ void App::LoadSettings() {
     selectedMonitor_ = GetPrivateProfileIntW(L"general", L"monitor", 0, settingsPath_.c_str());
     minimizeOnStart_ =
         GetPrivateProfileIntW(L"general", L"minimizeOnStart", 1, settingsPath_.c_str()) != 0;
+    mic_ = GetPrivateProfileIntW(L"general", L"mic", 0, settingsPath_.c_str()) != 0;
+    streamTarget_ = GetPrivateProfileIntW(L"stream", L"target", 0, settingsPath_.c_str());
+    streamTarget_ = std::clamp(streamTarget_, 0, 2);
+    for (int i = 0; i < 3; ++i) {
+        std::wstring key = L"url" + std::to_wstring(i);
+        wchar_t url[1024]{};
+        GetPrivateProfileStringW(L"stream", key.c_str(), L"", url, (DWORD)_countof(url),
+                                 settingsPath_.c_str());
+        streamUrls_[i] = url;
+        if (i < 2 && streamUrls_[i].empty()) streamUrls_[i] = DefaultStreamUrl(i);
+    }
+    if (streamUrls_[0].empty()) streamUrls_[0] = DefaultStreamUrl(0);
+    if (streamUrls_[1].empty()) streamUrls_[1] = DefaultStreamUrl(1);
 
     int themeValue = GetPrivateProfileIntW(L"ui", L"theme", 0, settingsPath_.c_str());
     themeMode_ = themeValue == 1 ? ThemeMode::Light
@@ -2139,6 +2534,14 @@ void App::WriteSettings() const {
                                settingsPath_.c_str());
     WritePrivateProfileStringW(L"general", L"minimizeOnStart", minimizeOnStart_ ? L"1" : L"0",
                                settingsPath_.c_str());
+    WritePrivateProfileStringW(L"general", L"mic", mic_ ? L"1" : L"0", settingsPath_.c_str());
+    WritePrivateProfileStringW(L"stream", L"target", std::to_wstring(streamTarget_).c_str(),
+                               settingsPath_.c_str());
+    for (int i = 0; i < 3; ++i) {
+        std::wstring key = L"url" + std::to_wstring(i);
+        WritePrivateProfileStringW(L"stream", key.c_str(), streamUrls_[i].c_str(),
+                                   settingsPath_.c_str());
+    }
 
     int themeValue = themeMode_ == ThemeMode::Light ? 1 : (themeMode_ == ThemeMode::Dark ? 2 : 0);
     WritePrivateProfileStringW(L"ui", L"theme", std::to_wstring(themeValue).c_str(),
@@ -2529,6 +2932,7 @@ void App::AddSceneLayer() {
     float h = std::clamp(w * canvasAspect / layer.aspect, 0.06f, 0.9f);
     layer.rect = NormRect{0.97f - w, 0.97f - h, w, h};
 
+    PushUndoSnapshot();
     scene_.layers.push_back(layer);
     selectedLayer_ = (int)scene_.layers.size() - 1;
     SaveScene();
@@ -2540,10 +2944,12 @@ void App::RemoveSelectedLayer() {
     if (recording_ || stopping_) return;
     int index = SelectedLayerIndex();
     if (index < 0) return;
+    PushUndoSnapshot();
     scene_.layers.erase(scene_.layers.begin() + index);
     selectedLayer_ = scene_.layers.empty() ? -1 : std::min(index, (int)scene_.layers.size() - 1);
     SaveScene();
     UpdatePreview(true);
+    Layout();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2552,6 +2958,7 @@ void App::MoveSelectedLayer(int delta) {
     int index = SelectedLayerIndex();
     int target = index + delta;
     if (index < 0 || target < 0 || target >= (int)scene_.layers.size()) return;
+    PushUndoSnapshot();
     std::swap(scene_.layers[index], scene_.layers[target]);
     selectedLayer_ = target;
     int visible = std::max(1, (int)((rcLayerList_.bottom - rcLayerList_.top - S(4)) / S(44)));
@@ -2564,8 +2971,111 @@ void App::MoveSelectedLayer(int delta) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void App::ClearSceneLayers() {
+    if (recording_ || stopping_) return;
+    if (scene_.layers.empty()) return;
+    PushUndoSnapshot();
+    scene_.layers.clear();
+    selectedLayer_ = -1;
+    layerScroll_ = 0;
+    SaveScene();
+    UpdatePreview(true);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::PushUndoSnapshot() {
+    constexpr size_t kMaxUndo = 60;
+    undoStack_.push_back(scene_.layers);
+    if (undoStack_.size() > kMaxUndo) undoStack_.erase(undoStack_.begin());
+    redoStack_.clear();
+}
+
+void App::RestoreLayerSnapshot(const std::vector<SceneLayer>& layers) {
+    scene_.layers = layers;
+    if (scene_.layers.empty()) {
+        selectedLayer_ = -1;
+        layerScroll_ = 0;
+    } else {
+        selectedLayer_ = std::clamp(selectedLayer_ < 0 ? 0 : selectedLayer_, 0,
+                                    (int)scene_.layers.size() - 1);
+    }
+    SaveScene();
+    UpdatePreview(true);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::UndoLayerEdit() {
+    if (recording_ || stopping_ || starting_) return;
+    if (undoStack_.empty()) return;
+    redoStack_.push_back(scene_.layers);
+    std::vector<SceneLayer> snapshot = std::move(undoStack_.back());
+    undoStack_.pop_back();
+    RestoreLayerSnapshot(snapshot);
+}
+
+void App::RedoLayerEdit() {
+    if (recording_ || stopping_ || starting_) return;
+    if (redoStack_.empty()) return;
+    undoStack_.push_back(scene_.layers);
+    std::vector<SceneLayer> snapshot = std::move(redoStack_.back());
+    redoStack_.pop_back();
+    RestoreLayerSnapshot(snapshot);
+}
+
+void App::CopySelectedLayer() {
+    if (recording_ || stopping_) return;
+    int index = SelectedLayerIndex();
+    if (index < 0) return;
+    layerClipboard_.clear();
+    layerClipboard_.push_back(scene_.layers[index]);
+}
+
+void App::CutSelectedLayer() {
+    if (recording_ || stopping_) return;
+    int index = SelectedLayerIndex();
+    if (index < 0) return;
+    CopySelectedLayer();
+    RemoveSelectedLayer();
+}
+
+void App::PasteLayer() {
+    if (recording_ || stopping_ || layerClipboard_.empty()) return;
+    PushUndoSnapshot();
+    for (const SceneLayer& source : layerClipboard_) {
+        SceneLayer layer = source;
+        layer.rect.x = std::clamp(layer.rect.x + 0.03f, 0.02f, 0.98f - layer.rect.w);
+        layer.rect.y = std::clamp(layer.rect.y + 0.03f, 0.02f, 0.98f - layer.rect.h);
+        scene_.layers.push_back(layer);
+    }
+    selectedLayer_ = (int)scene_.layers.size() - 1;
+    SaveScene();
+    UpdatePreview(true);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::DuplicateSelectedLayer() {
+    if (recording_ || stopping_) return;
+    int index = SelectedLayerIndex();
+    if (index < 0) return;
+    PushUndoSnapshot();
+    SceneLayer layer = scene_.layers[index];
+    layer.rect.x = std::clamp(layer.rect.x + 0.03f, 0.02f, 0.98f - layer.rect.w);
+    layer.rect.y = std::clamp(layer.rect.y + 0.03f, 0.02f, 0.98f - layer.rect.h);
+    scene_.layers.push_back(layer);
+    selectedLayer_ = (int)scene_.layers.size() - 1;
+    SaveScene();
+    UpdatePreview(true);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void App::UpdatePreview(bool force) {
-    if (recording_ || stopping_ || !scene_.HasBackground()) {
+    bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
+    if (recording_ || stopping_ || starting_ || !scene_.HasBackground() || !visible ||
+        (view_ == View::Home && !sceneMode_)) {
         StopPreview();
         return;
     }
@@ -2580,8 +3090,21 @@ void App::UpdatePreview(bool force) {
     }
 }
 
+void App::UpdatePreviewVisibility() {
+    if (!hwnd_) return;
+    bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
+    bool wanted = visible && !recording_ && !stopping_ && !starting_ && scene_.HasBackground() &&
+                  (view_ == View::Scene || (view_ == View::Home && sceneMode_));
+    if (wanted)
+        UpdatePreview(false);
+    else
+        StopPreview();
+}
+
 void App::SyncPreviewScene() {
-    if (recording_ || stopping_ || !scene_.HasBackground()) {
+    bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
+    if (recording_ || stopping_ || starting_ || !scene_.HasBackground() || !visible ||
+        (view_ == View::Home && !sceneMode_)) {
         StopPreview();
         return;
     }
@@ -2634,8 +3157,8 @@ void App::PreviewLoop() {
         return;
     }
 
-    constexpr UINT kPreviewFps = 20;
-    constexpr UINT kPreviewMaxWidth = 480;
+    constexpr UINT kPreviewFps = 30;
+    constexpr UINT kPreviewMaxWidth = 720;
 
     UINT generation = 0;
     bool ready = false;
@@ -2673,7 +3196,7 @@ void App::PreviewLoop() {
                     hr = previewPipeline_.Begin(kPreviewFps, [this](SceneComposer&, LONGLONG) {
                         UINT64 now = GetTickCount64();
                         UINT64 last = previewPostMs_.load();
-                        if (last && now - last < 45) return;
+                        if (last && now - last < 30) return;
                         UINT width = 0, height = 0;
                         std::vector<BYTE> pixels;
                         if (!previewPipeline_.Readback(&pixels, &width, &height) || width == 0 ||
@@ -2799,7 +3322,8 @@ void App::UpdateTrayTip() {
     if (!trayAdded_) return;
     std::wstring tip;
     if (recording_) {
-        tip = FormatString(L"EasyCapture — REC %s",
+        tip = FormatString(L"EasyCapture — %s %s",
+                           liveMode_ ? L().liveBadge : L"REC",
                            FormatDuration(recorder_.ElapsedMs()).c_str());
     } else {
         tip = kWindowTitle;
@@ -2821,6 +3345,7 @@ void App::UpdateTrayTip() {
 void App::HideToTray(bool balloon) {
     if (!trayAdded_) CreateTray();
     ShowWindow(hwnd_, SW_HIDE);
+    StopPreview();
     if (!trayAdded_ || !balloon || trayBalloonShown_) return;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
@@ -2840,6 +3365,7 @@ void App::ShowFromTray() {
         ShowWindow(hwnd_, SW_SHOW);
     minimizedByUs_ = false;
     SetForegroundWindow(hwnd_);
+    UpdatePreviewVisibility();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2847,10 +3373,17 @@ void App::ShowTrayMenu(POINT pt) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, kTrayShow, L().trayShow);
-    AppendMenuW(menu, MF_STRING, kTrayRecord,
-                recording_ ? L().trayStop : L().trayStart);
-    if (recording_)
+    if (recording_ && liveMode_) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, kTrayRecord, L().trayStart);
+        AppendMenuW(menu, MF_STRING, kTrayLive, L().trayStopLive);
+    } else if (recording_) {
+        AppendMenuW(menu, MF_STRING, kTrayRecord, L().trayStop);
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, kTrayLive, L().trayLive);
         AppendMenuW(menu, MF_STRING, kTrayPause, paused_ ? L().trayResume : L().trayPause);
+    } else {
+        AppendMenuW(menu, MF_STRING, kTrayRecord, L().trayStart);
+        AppendMenuW(menu, MF_STRING, kTrayLive, L().trayLive);
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayFolder, L().trayFolder);
     AppendMenuW(menu, MF_STRING, kTraySettings, L().tabSettings);
@@ -2870,6 +3403,10 @@ void App::ShowTrayMenu(POINT pt) {
     case kTrayRecord:
         ShowFromTray();
         ToggleRecording();
+        break;
+    case kTrayLive:
+        ShowFromTray();
+        ToggleLive();
         break;
     case kTrayPause:
         TogglePause();
@@ -3028,7 +3565,7 @@ SIZE App::TargetSize() const {
 }
 
 std::wstring App::TargetName() const {
-    if (demoMode_ && !screenMode_) {
+    if (demoMode_ && !screenMode_ && !sceneMode_) {
         for (const auto& window : windows_) {
             if (window.hwnd == selectedWindow_) return window.title;
         }
@@ -3073,10 +3610,22 @@ std::wstring App::MakeOutputPath() const {
 
 void App::UpdateStatusText() {
     if (stopping_) {
-        UINT64 ms = savingStartedMs_ ? GetTickCount64() - savingStartedMs_ : 0;
-        statusText_ = FormatString(L"%s  ·  %.1f s", L().saving, (double)ms / 1000.0);
+        if (liveMode_) {
+            statusText_ = L().liveStop;
+        } else {
+            UINT64 ms = savingStartedMs_ ? GetTickCount64() - savingStartedMs_ : 0;
+            statusText_ = FormatString(L"%s  ·  %.1f s", L().saving, (double)ms / 1000.0);
+        }
     } else if (recording_) {
         UINT64 elapsed = recorder_.ElapsedMs();
+        if (liveMode_) {
+            LiveInfo info = recorder_.LiveStatus();
+            UINT kbps = info.videoKbps + info.audioKbps;
+            if (kbps == 0) kbps = recorder_.Bitrate() / 1000;
+            statusText_ = FormatString(L().liveStatusFmt, FormatDuration(elapsed).c_str(), kbps,
+                                       (unsigned long long)info.dropped);
+            return;
+        }
         if (paused_) {
             statusText_ =
                 FormatString(L"%s  ·  %s", L().paused, FormatDuration(elapsed).c_str());
@@ -3091,6 +3640,8 @@ void App::UpdateStatusText() {
                                    FormatDuration(elapsed).c_str(), width, height, (UINT)fps_,
                                    bytes > 0 ? mbps : (double)recorder_.Bitrate() / 1000000.0,
                                    (double)bytes / (1024.0 * 1024.0));
+    } else if (liveEnded_) {
+        statusText_ = L().liveEnded;
     } else if (!lastFile_.empty()) {
         statusText_ = FormatString(L().savedFmt, FileNameOf(lastFile_).c_str());
     } else {
@@ -3101,28 +3652,98 @@ void App::UpdateStatusText() {
 void App::UpdateTitle() {
     std::wstring title = kWindowTitle;
     if (stopping_) {
-        title = FormatString(L"%s — EasyCapture", L().saving);
+        title = FormatString(L"%s — EasyCapture", liveMode_ ? L().liveStop : L().saving);
     } else if (recording_) {
-        if (paused_)
+        if (liveMode_) {
+            title = FormatString(L"● %s %s — EasyCapture", L().liveBadge,
+                                 FormatDuration(recorder_.ElapsedMs()).c_str());
+        } else if (paused_) {
             title = FormatString(L"❚❚ %s — EasyCapture",
                                  FormatDuration(recorder_.ElapsedMs()).c_str());
-        else
+        } else {
             title = FormatString(L"● REC %s — EasyCapture",
                                  FormatDuration(recorder_.ElapsedMs()).c_str());
+        }
     }
     SetWindowTextW(hwnd_, title.c_str());
 }
 
 void App::ToggleRecording() {
-    if (stopping_ || starting_) return;
-    if (recording_)
+    if (stopping_ || starting_ || streamDialogOpen_) return;
+    if (recording_) {
+        if (liveMode_) return;
         StopRecording();
-    else
+    } else {
         StartRecording();
+    }
+}
+
+void App::ToggleLive() {
+    if (stopping_ || starting_ || streamDialogOpen_) return;
+    if (recording_) {
+        if (liveMode_) StopRecording();
+        return;
+    }
+    StartLiveStream();
 }
 
 void App::StartRecording() {
     if (starting_ || recording_ || stopping_) return;
+    BeginCapture(false);
+}
+
+void App::StartLiveStream() {
+    if (starting_ || recording_ || stopping_) return;
+    int target = std::clamp(streamTarget_, 0, 2);
+    std::wstring url = TrimSpaces(CurrentStreamUrl(target));
+    if (url.size() <= 7 || _wcsnicmp(url.c_str(), L"rtmp://", 7) != 0) {
+        OpenStreamDialog(true);
+        streamField_ = 0;
+        focused_ = UiId::StreamUrl;
+        streamError_ = L().streamErrUrl;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    std::wstring key;
+    if (!LoadSecret(StreamSecretTarget(target), &key) || TrimSpaces(key).empty()) {
+        OpenStreamDialog(true);
+        streamField_ = 1;
+        focused_ = UiId::StreamKey;
+        streamError_ = L().errNoStreamKey;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    BeginCapture(true);
+}
+
+std::wstring App::CurrentStreamUrl(int target) const {
+    int index = std::clamp(target, 0, 2);
+    if (!streamUrls_[index].empty()) return streamUrls_[index];
+    return DefaultStreamUrl(index);
+}
+
+std::wstring App::StreamSecretTarget(int target) const {
+    switch (target) {
+    case 0:
+        return L"EasyCapture/stream/youtube";
+    case 1:
+        return L"EasyCapture/stream/twitch";
+    default:
+        return L"EasyCapture/stream/custom";
+    }
+}
+
+bool App::StreamHasKey(int target) const {
+    if (demoMode_) return target == 0 || target == 1;
+    return HasSecret(StreamSecretTarget(target));
+}
+
+const wchar_t* App::StreamTargetName(int target) const {
+    return target == 0 ? L().destYoutube : (target == 1 ? L().destTwitch : L().destCustom);
+}
+
+bool App::BeginCapture(bool live) {
+    if (starting_ || recording_ || stopping_) return false;
 
     // The scene editor is also the scene target: pressing Start there always
     // records the custom scene, even if the home screen points elsewhere.
@@ -3131,21 +3752,17 @@ void App::StartRecording() {
         screenMode_ = false;
     }
 
-    // The Scene tab preview captures the same windows; let it go first so the
-    // real recording owns the WGC sessions.
-    StopPreview();
-
     if (sceneMode_) {
         if (!scene_.HasBackground()) {
             MessageBoxW(hwnd_, L().errNoSceneBg, kWindowTitle, MB_OK | MB_ICONWARNING);
-            return;
+            return false;
         }
         if (scene_.monitorBackground) {
             monitors_ = EnumerateMonitors();
             if (scene_.monitorIndex >= (int)monitors_.size()) scene_.monitorIndex = 0;
             if (monitors_.empty()) {
                 MessageBoxW(hwnd_, L().errNoScreen, kWindowTitle, MB_OK | MB_ICONWARNING);
-                return;
+                return false;
             }
         }
     } else if (screenMode_) {
@@ -3153,28 +3770,55 @@ void App::StartRecording() {
             RefreshSources(true);
             if (monitors_.empty()) {
                 MessageBoxW(hwnd_, L().errNoScreen, kWindowTitle, MB_OK | MB_ICONWARNING);
-                return;
+                return false;
             }
         }
     } else {
         if (!selectedWindow_ || !IsWindow(selectedWindow_)) {
             MessageBoxW(hwnd_, L().errNoWindow, kWindowTitle, MB_OK | MB_ICONWARNING);
-            return;
+            return false;
         }
     }
 
-    if (!IsDirectoryWritable(folder_)) {
+    if (!live && !IsDirectoryWritable(folder_)) {
         std::wstring message = FormatString(L().errFolderFmt, folder_.c_str());
         MessageBoxW(hwnd_, message.c_str(), kWindowTitle, MB_OK | MB_ICONWARNING);
-        return;
+        return false;
     }
 
     RecordSettings settings;
     settings.fps = (UINT)fps_;
     settings.quality = highQuality_ ? Quality::High : Quality::Standard;
-    settings.outputPath = MakeOutputPath();
-    settings.audioEnabled = audioMode_ != 2;
+    settings.audioEnabled = (audioMode_ != 2) || mic_;
     settings.systemAudio = audioMode_ == 1 || audioMode_ == 3;
+    settings.mic = mic_;
+    settings.live = live;
+    if (live) {
+        int target = std::clamp(streamTarget_, 0, 2);
+        std::wstring url = TrimSpaces(CurrentStreamUrl(target));
+        std::wstring key;
+        if (url.size() <= 7 || _wcsnicmp(url.c_str(), L"rtmp://", 7) != 0) {
+            OpenStreamDialog(true);
+            streamField_ = 0;
+            focused_ = UiId::StreamUrl;
+            streamError_ = L().streamErrUrl;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return false;
+        }
+        if (!LoadSecret(StreamSecretTarget(target), &key) || TrimSpaces(key).empty()) {
+            OpenStreamDialog(true);
+            streamField_ = 1;
+            focused_ = UiId::StreamKey;
+            streamError_ = L().errNoStreamKey;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return false;
+        }
+        settings.liveReconnect = true;
+        settings.liveUrl = url;
+        settings.liveKey = TrimSpaces(key);
+    } else {
+        settings.outputPath = MakeOutputPath();
+    }
 
     if (sceneMode_) {
         settings.sceneMode = true;
@@ -3187,15 +3831,17 @@ void App::StartRecording() {
         if (settings.audioEnabled) {
             // Scene audio and Both mix the apps of the layers that have audio on;
             // System audio records the whole desktop.
-            for (const SceneLayer& layer : scene_.layers) {
-                if (!layer.audio || layer.pid == 0) continue;
-                if (std::find(settings.appAudioPids.begin(), settings.appAudioPids.end(),
-                              layer.pid) == settings.appAudioPids.end())
-                    settings.appAudioPids.push_back(layer.pid);
+            if (audioMode_ != 2) {
+                for (const SceneLayer& layer : scene_.layers) {
+                    if (!layer.audio || layer.pid == 0) continue;
+                    if (std::find(settings.appAudioPids.begin(), settings.appAudioPids.end(),
+                                  layer.pid) == settings.appAudioPids.end())
+                        settings.appAudioPids.push_back(layer.pid);
+                }
             }
             // "Scene audio" with every layer muted: record without audio instead
-            // of failing to start.
-            if (!settings.systemAudio && settings.appAudioPids.empty())
+            // of failing to start (the microphone alone still needs audio on).
+            if (!settings.systemAudio && settings.appAudioPids.empty() && !settings.mic)
                 settings.audioEnabled = false;
         }
     } else {
@@ -3209,9 +3855,15 @@ void App::StartRecording() {
         }
     }
 
+    // The live preview captures the same windows; let it go first so the real
+    // recording/stream owns the WGC sessions.
+    StopPreview();
+
     SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     starting_ = true;
-    statusText_ = L().starting;
+    liveMode_ = live;
+    liveEnded_ = false;
+    statusText_ = live ? L().liveStarting : L().starting;
     InvalidateRect(hwnd_, nullptr, FALSE);
     UpdateWindow(hwnd_);
 
@@ -3223,6 +3875,7 @@ void App::StartRecording() {
         HRESULT hr = recorder_.Start(hwnd_, settings);
         PostMessageW(hwnd_, WM_EC_START_DONE, (WPARAM)hr, 0);
     });
+    return true;
 }
 
 void App::StopRecording() {
@@ -3264,7 +3917,7 @@ void App::StopRecording() {
 }
 
 void App::TogglePause() {
-    if (!recording_ || stopping_) return;
+    if (!recording_ || stopping_ || liveMode_) return;
     if (paused_)
         recorder_.Resume();
     else
@@ -3358,7 +4011,7 @@ bool App::HudHitTest(POINT pt, bool* pauseHit, bool* stopHit) const {
     RECT stop{pill.right - S(10) - S(32), cy - S(16), pill.right - S(10), cy + S(16)};
     RECT pause{stop.left - S(6) - S(32), stop.top, stop.left - S(6), stop.bottom};
 
-    if (PtInRect(&pause, pt)) {
+    if (!liveMode_ && PtInRect(&pause, pt)) {
         if (pauseHit) *pauseHit = true;
         return true;
     }
@@ -3479,6 +4132,7 @@ void App::PaintHud(Graphics& g, int width, int height) {
 
     int cy = (pill.top + pill.bottom) / 2;
     bool paused = recording_ && paused_;
+    bool live = recording_ && liveMode_;
 
     int dotX = pill.left + S(22);
     Color dotColor = paused ? Rgb(240, 180, 41) : Rgb(232, 60, 70);
@@ -3496,31 +4150,33 @@ void App::PaintHud(Graphics& g, int width, int height) {
     float pauseHover = previewMode_ ? 0.0f : hudPauseAnim_.value;
     float stopHover = previewMode_ ? 0.0f : hudStopAnim_.value;
 
-    if (pauseHover > 0.01f)
-        FillRound(g, pauseBtn, S(6),
-                  fade(Color((BYTE)std::lround(34.0f * pauseHover), 255, 255, 255)));
+    if (!live) {
+        if (pauseHover > 0.01f)
+            FillRound(g, pauseBtn, S(6),
+                      fade(Color((BYTE)std::lround(34.0f * pauseHover), 255, 255, 255)));
 
-    int pcx = (pauseBtn.left + pauseBtn.right) / 2;
-    int pcy = (pauseBtn.top + pauseBtn.bottom) / 2;
-    if (paused) {
-        GraphicsPath play;
-        PointF triangle[3] = {
-            PointF((REAL)(pcx - S(4)), (REAL)(pcy - S(6))),
-            PointF((REAL)(pcx + S(6)), (REAL)pcy),
-            PointF((REAL)(pcx - S(4)), (REAL)(pcy + S(6))),
-        };
-        play.AddPolygon(triangle, 3);
-        SolidBrush brush(fade(Rgb(255, 255, 255)));
-        g.FillPath(&brush, &play);
-    } else {
-        int barW = S(3);
-        int barH = S(13);
-        RECT leftBar{pcx - S(4) - barW / 2, pcy - barH / 2, pcx - S(4) + barW / 2,
-                     pcy + barH / 2};
-        RECT rightBar{pcx + S(4) - barW / 2, pcy - barH / 2, pcx + S(4) + barW / 2,
-                      pcy + barH / 2};
-        FillRound(g, leftBar, barW / 2, fade(Rgb(255, 255, 255)));
-        FillRound(g, rightBar, barW / 2, fade(Rgb(255, 255, 255)));
+        int pcx = (pauseBtn.left + pauseBtn.right) / 2;
+        int pcy = (pauseBtn.top + pauseBtn.bottom) / 2;
+        if (paused) {
+            GraphicsPath play;
+            PointF triangle[3] = {
+                PointF((REAL)(pcx - S(4)), (REAL)(pcy - S(6))),
+                PointF((REAL)(pcx + S(6)), (REAL)pcy),
+                PointF((REAL)(pcx - S(4)), (REAL)(pcy + S(6))),
+            };
+            play.AddPolygon(triangle, 3);
+            SolidBrush brush(fade(Rgb(255, 255, 255)));
+            g.FillPath(&brush, &play);
+        } else {
+            int barW = S(3);
+            int barH = S(13);
+            RECT leftBar{pcx - S(4) - barW / 2, pcy - barH / 2, pcx - S(4) + barW / 2,
+                         pcy + barH / 2};
+            RECT rightBar{pcx + S(4) - barW / 2, pcy - barH / 2, pcx + S(4) + barW / 2,
+                          pcy + barH / 2};
+            FillRound(g, leftBar, barW / 2, fade(Rgb(255, 255, 255)));
+            FillRound(g, rightBar, barW / 2, fade(Rgb(255, 255, 255)));
+        }
     }
 
     Color stopFill = Mix(Rgb(196, 43, 52), Rgb(222, 64, 74), stopHover);
@@ -3529,14 +4185,21 @@ void App::PaintHud(Graphics& g, int width, int height) {
                 stopBtn.bottom - S(9)};
     FillRound(g, square, S(2), fade(Rgb(255, 255, 255)));
 
-    RECT timerRc{pill.left + S(40), pill.top + S(8), pauseBtn.left - S(8), pill.top + S(29)};
+    int textRight = live ? stopBtn.left - S(8) : pauseBtn.left - S(8);
+    RECT timerRc{pill.left + S(40), pill.top + S(8), textRight, pill.top + S(29)};
     std::wstring timer = FormatDuration(previewMode_ ? previewMs_ : recorder_.ElapsedMs());
     DrawLabel(g, timer, fontHudTimer_.get(), fade(Rgb(255, 255, 255)), timerRc);
 
     std::wstring target = hudTarget_.empty() ? std::wstring(kWindowTitle) : hudTarget_;
-    if (paused) target = FormatString(L"%s · %s", L().pausedShort, target.c_str());
-    RECT targetRc{pill.left + S(41), pill.top + S(26), pauseBtn.left - S(8),
-                  pill.bottom - S(7)};
+    if (live) {
+        LiveInfo info = recorder_.LiveStatus();
+        UINT kbps = info.videoKbps + info.audioKbps;
+        target = FormatString(L"%s · %s", L().liveBadge, target.c_str());
+        if (kbps > 0) target += FormatString(L" · %u kbps", kbps);
+    } else if (paused) {
+        target = FormatString(L"%s · %s", L().pausedShort, target.c_str());
+    }
+    RECT targetRc{pill.left + S(41), pill.top + S(26), textRight, pill.bottom - S(7)};
     DrawLabel(g, target, fontHudSmall_.get(), fade(Rgb(176, 170, 192)), targetRc);
 }
 
@@ -3646,35 +4309,47 @@ bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang
     }
     settingsOpen_ = tab == Tab::Settings;
     sourceMenuOpen_ = tab == Tab::Menu;
+    streamDialogOpen_ = tab == Tab::Stream;
     settingsAnim_.Reset(settingsOpen_ ? 1.0f : 0.0f);
     menuAnim_.Reset(sourceMenuOpen_ ? 1.0f : 0.0f);
+    streamAnim_.Reset(streamDialogOpen_ ? 1.0f : 0.0f);
     pageT_ = 1.0f;
     themeT_ = 1.0f;
 
     if (demo) {
         demoMode_ = true;
         SetupDemoData();
-        if (tab == Tab::Scene) {
-            // A made-up scene for screenshots: no real windows are captured.
-            scene_ = SceneConfig{};
-            scene_.monitorBackground = true;
-            scene_.monitorIndex = 0;
-            scene_.backgroundName = forcedLang == Lang::En ? L"Display 1" : L"Màn hình 1";
-            SceneLayer avatar;
-            avatar.title = forcedLang == Lang::En ? L"Live2D avatar" : L"Nhân vật Live2D";
-            avatar.process = L"live2d";
-            avatar.aspect = 0.78f;
-            avatar.rect = NormRect{0.64f, 0.44f, 0.30f, 0.51f};
-            avatar.key = 1;
-            SceneLayer chat;
-            chat.title = forcedLang == Lang::En ? L"Chat" : L"Khung chat";
-            chat.process = L"chat";
-            chat.aspect = 1.4f;
-            chat.opacity = 0.85f;
-            chat.rect = NormRect{0.05f, 0.60f, 0.24f, 0.31f};
-            scene_.layers = {avatar, chat};
-            selectedLayer_ = 0;
-        }
+        // A made-up scene for screenshots: no real windows are captured.
+        scene_ = SceneConfig{};
+        scene_.monitorBackground = true;
+        scene_.monitorIndex = 0;
+        scene_.backgroundName = forcedLang == Lang::En ? L"Display 1" : L"Màn hình 1";
+        SceneLayer avatar;
+        avatar.title = forcedLang == Lang::En ? L"Live2D avatar" : L"Nhân vật Live2D";
+        avatar.process = L"live2d";
+        avatar.aspect = 0.78f;
+        avatar.rect = NormRect{0.64f, 0.44f, 0.30f, 0.51f};
+        avatar.key = 1;
+        SceneLayer chat;
+        chat.title = forcedLang == Lang::En ? L"Chat" : L"Khung chat";
+        chat.process = L"chat";
+        chat.aspect = 1.4f;
+        chat.opacity = 0.85f;
+        chat.rect = NormRect{0.05f, 0.60f, 0.24f, 0.31f};
+        scene_.layers = {avatar, chat};
+        selectedLayer_ = tab == Tab::Scene ? 0 : -1;
+    }
+
+    if (streamDialogOpen_) {
+        streamTargetEdit_ = std::clamp(streamTarget_, 0, 2);
+        for (int i = 0; i < 3; ++i) streamUrlDrafts_[i] = CurrentStreamUrl(i);
+        streamUrlEdit_ = streamUrlDrafts_[streamTargetEdit_];
+        streamKeyEdit_.clear();
+        streamError_.clear();
+        streamField_ = 1;
+        streamSelectAll_ = false;
+        focused_ = UiId::StreamKey;
+        LayoutStreamDialog();
     }
 
     ApplyDwmAttributes();
@@ -3765,6 +4440,7 @@ void App::Paint(Graphics& g) {
 
     if (settingsOpen_ || settingsAnim_.value > 0.001f) PaintSettings(g);
     if (sourceMenuOpen_ || menuAnim_.value > 0.001f) PaintSourceMenu(g);
+    if (streamDialogOpen_ || streamAnim_.value > 0.001f) PaintStreamDialog(g);
 }
 
 bool App::ClipHits(const RECT& rc) const {
@@ -3932,129 +4608,272 @@ void App::PaintHome(Graphics& g) {
     RECT client{};
     GetClientRect(hwnd_, &client);
 
-    // Settings button: one icon, one job.
+    bool busy = starting_ || stopping_;
+    bool canEdit = !recording_ && !starting_ && !stopping_;
+
+    if (ClipHits(rcTitle_)) {
+        DrawLabel(g, kWindowTitle, fontBrand_, theme_.textPrimary, rcTitle_);
+    }
     if (ClipHits(rcGear_)) {
         bool gearHover = hover_.id == UiId::SettingsButton;
         DrawIconButton(g, rcGear_, kGlyphSettings, !stopping_, gearHover, settingsOpen_);
         if (focused_ == UiId::SettingsButton) DrawFocusRing(g, rcGear_, S(kRadiusControl));
     }
 
-    // ---- Source card -----------------------------------------------------
+    // ---- Custom scene card: the visual centerpiece -----------------------
     int radius = S(kRadiusCard);
-    if (ClipHits(rcSource_)) {
-    FillRound(g, rcSource_, radius, theme_.cardBg);
-    StrokeRound(g, rcSource_, radius, theme_.cardStroke, S(1));
-    if (hover_.id == UiId::SourceCard && !recording_) {
-        RECT inset = rcSource_;
-        InflateRect(&inset, -S(1), -S(1));
-        FillRound(g, inset, radius - S(1), theme_.hover);
-    }
+    if (ClipHits(rcSceneCard_)) {
+        FillRound(g, rcSceneCard_, radius, theme_.cardBg);
+        StrokeRound(g, rcSceneCard_, radius, theme_.cardStroke, S(1));
 
-    bool tileFilled = true;
-    FillRound(g, rcSourceTile_, S(6), theme_.accentSubtle);
-    if (tileFilled) StrokeRound(g, rcSourceTile_, S(6), theme_.accentBorder, S(1));
+        DrawLabel(g, L().sourceScene, fontCaption_, theme_.textPrimary, rcSceneHead_);
 
-    // Source icon: the app icon for a window, a glyph otherwise.
-    bool drewIcon = false;
-    if (!screenMode_ && !sceneMode_) {
-        for (const auto& window : windows_) {
-            if (window.hwnd != selectedWindow_) continue;
-            if (window.icon && window.icon->GetLastStatus() == Ok) {
-                int side = S(36);
-                int cx = (rcSourceTile_.left + rcSourceTile_.right) / 2;
-                int cy = (rcSourceTile_.top + rcSourceTile_.bottom) / 2;
-                g.DrawImage(window.icon.get(), cx - side / 2, cy - side / 2, side, side);
-                drewIcon = true;
+        std::wstring summary;
+        if (!scene_.HasBackground()) {
+            summary = L().sceneNoBg;
+        } else if (scene_.layers.empty()) {
+            summary = SceneBackgroundName();
+        } else {
+            summary = FormatString(L().sceneSummaryFmt, (int)scene_.layers.size(),
+                                   SceneBackgroundName().c_str());
+        }
+        DrawLabel(g, summary, fontSmall_, theme_.textSecondary, rcSceneSummary_,
+                  StringAlignmentNear, StringTrimmingEllipsisPath);
+
+        DrawButton(g, rcSceneEditBtn_, L().sceneEdit, kGlyphLayers, theme_.controlBg,
+                   theme_.controlStroke, theme_.textPrimary, canEdit,
+                   hover_.id == UiId::SceneEdit, pressed_ == UiId::SceneEdit);
+        if (focused_ == UiId::SceneEdit)
+            DrawFocusRing(g, rcSceneEditBtn_, S(kRadiusControl));
+
+        // Preview image with rounded corners.
+        RECT preview = rcHomePreview_;
+        if (preview.right > preview.left && preview.bottom > preview.top) {
+            GraphicsPath previewPath;
+            AddRoundRect(previewPath, ToRectF(preview), (REAL)S(6));
+            GraphicsState state = g.Save();
+            g.SetClip(&previewPath, CombineModeIntersect);
+            SolidBrush dark(Rgb(18, 18, 20));
+            g.FillRectangle(&dark, ToRectF(preview));
+
+            bool painted = false;
+            if (sceneMode_) {
+                std::lock_guard<std::mutex> lock(previewFrameMutex_);
+                if (previewBitmap_ && previewBitmap_->GetLastStatus() == Ok &&
+                    previewWidth_ > 0 && previewHeight_ > 0) {
+                    RECT fit = preview;
+                    float srcAr = (float)previewWidth_ / (float)previewHeight_;
+                    int fw = fit.right - fit.left;
+                    int fh = fit.bottom - fit.top;
+                    if ((float)fw / (float)std::max(1, fh) > srcAr)
+                        fw = (int)std::lround((float)fh * srcAr);
+                    else
+                        fh = (int)std::lround((float)fw / std::max(0.1f, srcAr));
+                    int fx = preview.left + ((preview.right - preview.left) - fw) / 2;
+                    int fy = preview.top + ((preview.bottom - preview.top) - fh) / 2;
+                    RECT dst{fx, fy, fx + fw, fy + fh};
+                    g.DrawImage(previewBitmap_.get(), ToRectF(dst));
+                    painted = true;
+                }
             }
-            break;
-        }
-    }
-    if (!drewIcon) {
-        const wchar_t* glyph = sceneMode_ ? kGlyphLayers : (screenMode_ ? kGlyphMonitor : kGlyphWindow);
-        DrawGlyph(g, glyph, fontIconLarge_, theme_.accent, rcSourceTile_);
-    }
 
-    int textX = rcSourceTile_.right + S(18);
-    int textRight = rcSource_.right - S(42);
-    int blockTop = rcSource_.top + S(42);
-    RECT caption{textX, blockTop, textRight, blockTop + S(16)};
-    RECT title{textX, blockTop + S(14), textRight, blockTop + S(42)};
-    RECT sub{textX, blockTop + S(40), textRight, blockTop + S(58)};
-
-    DrawSectionLabel(g, caption, L().sourcesTitle);
-
-    std::wstring target = TargetName();
-    if (target.empty()) target = L().noTarget;
-    DrawLabel(g, target, fontBodyStrong_, theme_.textPrimary, title, StringAlignmentNear,
-              StringTrimmingEllipsisPath);
-
-    SIZE size = TargetSize();
-    std::wstring subtitle;
-    if (screenMode_) {
-        if (size.cx > 0) subtitle = FormatString(L"%u × %u", size.cx, size.cy);
-        if (selectedMonitor_ >= 0 && selectedMonitor_ < (int)monitors_.size() &&
-            monitors_[selectedMonitor_].primary) {
-            if (!subtitle.empty()) subtitle += L"  ·  ";
-            subtitle += L().primaryMonitor;
-        }
-    } else if (sceneMode_) {
-        subtitle = SceneBackgroundName();
-        if (!scene_.layers.empty())
-            subtitle = FormatString(L().sceneSummaryFmt, (int)scene_.layers.size(),
-                                    subtitle.c_str());
-    } else {
-        for (const auto& window : windows_) {
-            if (window.hwnd == selectedWindow_) {
-                subtitle = window.process;
-                break;
+            if (!painted && demoMode_ && sceneMode_ && !scene_.layers.empty()) {
+                LinearGradientBrush backdrop(Point(preview.left, preview.top),
+                                             Point(preview.right, preview.bottom),
+                                             Rgb(38, 30, 66), Rgb(16, 18, 30));
+                g.FillRectangle(&backdrop, ToRectF(preview));
+                Color tints[3] = {Rgb(124, 58, 237), Rgb(43, 124, 211), Rgb(232, 166, 0)};
+                int pw = preview.right - preview.left;
+                int ph = preview.bottom - preview.top;
+                for (int i = 0; i < (int)scene_.layers.size(); ++i) {
+                    const NormRect& r = scene_.layers[i].rect;
+                    RECT lr{preview.left + (LONG)std::lround((double)r.x * pw),
+                            preview.top + (LONG)std::lround((double)r.y * ph),
+                            preview.left + (LONG)std::lround((double)(r.x + r.w) * pw),
+                            preview.top + (LONG)std::lround((double)(r.y + r.h) * ph)};
+                    FillRound(g, lr, S(3), WithAlpha(tints[i % 3], 120));
+                    RECT titleRc{lr.left + S(5), lr.top + S(4), lr.right - S(5), lr.top + S(20)};
+                    DrawLabel(g, scene_.layers[i].title, fontTiny_, Rgb(255, 255, 255),
+                              titleRc, StringAlignmentNear, StringTrimmingEllipsisPath);
+                }
+                painted = true;
             }
+
+            if (!painted) {
+                if (!sceneMode_) {
+                    const wchar_t* glyph = screenMode_ ? kGlyphMonitor : kGlyphWindow;
+                    int midX = (preview.left + preview.right) / 2;
+                    int midY = (preview.top + preview.bottom) / 2;
+                    int side = S(44);
+                    RECT iconRc{midX - side / 2, midY - S(42), midX + side / 2, midY + S(2)};
+                    DrawGlyph(g, glyph, fontIconLarge_, theme_.accent, iconRc);
+                    std::wstring name = TargetName();
+                    if (name.empty()) name = L().noTarget;
+                    RECT nameRc{preview.left + S(16), midY + S(6), preview.right - S(16),
+                                midY + S(28)};
+                    DrawLabel(g, name, fontBodyStrong_, Rgb(235, 235, 235), nameRc,
+                              StringAlignmentCenter, StringTrimmingEllipsisCharacter);
+                    SIZE sz = TargetSize();
+                    if (sz.cx > 0 && sz.cy > 0) {
+                        RECT sizeRc{preview.left + S(16), midY + S(28), preview.right - S(16),
+                                    midY + S(46)};
+                        DrawLabel(g, FormatString(L"%u × %u", sz.cx, sz.cy), fontSmall_,
+                                  Rgb(160, 160, 170), sizeRc, StringAlignmentCenter);
+                    }
+                } else if (!scene_.HasBackground()) {
+                    DrawLabel(g, L().sceneNoBg, fontSmall_, Rgb(150, 150, 150), preview,
+                              StringAlignmentCenter);
+                } else {
+                    DrawLabel(g, L().livePreview, fontSmall_, Rgb(140, 140, 140), preview,
+                              StringAlignmentCenter);
+                }
+            }
+
+            if (recording_ || (stopping_ && liveMode_)) {
+                std::wstring badgeText = liveMode_ ? L().liveBadge : L().rec;
+                float bw = TextBounds(g, badgeText, fontTiny_).Width + S(14);
+                RECT badge{preview.left + S(8), preview.top + S(8),
+                           preview.left + S(8) + (LONG)std::lround(bw), preview.top + S(8) + S(20)};
+                FillRound(g, badge, S(3), Rgb(210, 40, 52));
+                DrawLabel(g, badgeText, fontTiny_, Rgb(255, 255, 255), badge,
+                          StringAlignmentCenter);
+            }
+            g.Restore(state);
+            StrokeRound(g, preview, S(6), WithAlpha(Rgb(255, 255, 255), theme_.dark ? 18 : 26),
+                        S(1));
         }
-        if (subtitle.empty() && size.cx > 0) subtitle = FormatString(L"%u × %u", size.cx, size.cy);
-    }
-    if (subtitle.empty()) subtitle = L().noWindowsHint;
-    DrawLabel(g, subtitle, fontSmall_, theme_.textSecondary, sub, StringAlignmentNear,
-              StringTrimmingEllipsisPath);
 
-    int cy = (rcSource_.top + rcSource_.bottom) / 2;
-    RECT chevron{rcSource_.right - S(38), cy - S(12), rcSource_.right - S(14), cy + S(12)};
-    DrawGlyph(g, kGlyphChevron, fontIconSmall_, theme_.textTertiary, chevron);
+        // Source selector row inside the card.
+        {
+            bool hovered = hover_.id == UiId::SourceCard && canEdit;
+            FillRound(g, rcSource_, S(kRadiusControl),
+                      hovered ? theme_.controlBgHover : theme_.segmentBg);
+            StrokeRound(g, rcSource_, S(kRadiusControl), theme_.controlStroke, S(1));
+
+            FillRound(g, rcSourceTile_, S(5), theme_.accentSubtle);
+            StrokeRound(g, rcSourceTile_, S(5), theme_.accentBorder, S(1));
+            bool drewIcon = false;
+            if (!screenMode_ && !sceneMode_) {
+                for (const auto& window : windows_) {
+                    if (window.hwnd != selectedWindow_) continue;
+                    if (window.icon && window.icon->GetLastStatus() == Ok) {
+                        int side = rcSourceTile_.bottom - rcSourceTile_.top - S(4);
+                        int cx = (rcSourceTile_.left + rcSourceTile_.right) / 2;
+                        int cy = (rcSourceTile_.top + rcSourceTile_.bottom) / 2;
+                        g.DrawImage(window.icon.get(), cx - side / 2, cy - side / 2, side, side);
+                        drewIcon = true;
+                    }
+                    break;
+                }
+            }
+            if (!drewIcon) {
+                const wchar_t* glyph =
+                    sceneMode_ ? kGlyphLayers : (screenMode_ ? kGlyphMonitor : kGlyphWindow);
+                DrawGlyph(g, glyph, fontIcon_, theme_.accent, rcSourceTile_);
+            }
+
+            int textX = rcSourceTile_.right + S(9);
+            int textRight = rcSource_.right - S(32);
+            RECT titleRc{textX, rcSource_.top + S(3), textRight, rcSource_.top + S(18)};
+            RECT subRc{textX, rcSource_.top + S(16), textRight, rcSource_.bottom - S(2)};
+            std::wstring target = sceneMode_ ? std::wstring(L().sourceScene) : TargetName();
+            if (target.empty()) target = L().noTarget;
+            DrawLabel(g, target, fontSmallStrong_, theme_.textPrimary, titleRc,
+                      StringAlignmentNear, StringTrimmingEllipsisPath);
+            SIZE size = TargetSize();
+            std::wstring subtitle;
+            if (screenMode_) {
+                if (size.cx > 0) subtitle = FormatString(L"%u × %u", size.cx, size.cy);
+            } else if (sceneMode_) {
+                if (!scene_.HasBackground())
+                    subtitle = L().sceneNoBg;
+                else
+                    subtitle = SceneBackgroundName();
+            } else {
+                for (const auto& window : windows_) {
+                    if (window.hwnd == selectedWindow_) {
+                        subtitle = window.process;
+                        break;
+                    }
+                }
+                if (subtitle.empty() && size.cx > 0)
+                    subtitle = FormatString(L"%u × %u", size.cx, size.cy);
+            }
+            if (subtitle.empty()) subtitle = L().noWindowsHint;
+            DrawLabel(g, subtitle, fontTiny_, theme_.textSecondary, subRc, StringAlignmentNear,
+                      StringTrimmingEllipsisPath);
+            RECT chevron{rcSource_.right - S(28), rcSource_.top, rcSource_.right - S(8),
+                         rcSource_.bottom};
+            DrawGlyph(g, kGlyphChevron, fontIconSmall_,
+                      canEdit ? theme_.textTertiary : theme_.textDisabled, chevron);
+            if (focused_ == UiId::SourceCard)
+                DrawFocusRing(g, rcSource_, S(kRadiusControl));
+        }
     }
 
-    // ---- Audio -----------------------------------------------------------
-    if (ClipHits(rcAudioLabel_) || ClipHits(rcAudioRow_)) {
+    // ---- Destination -----------------------------------------------------
+    if (ClipHits(rcDest_)) {
+        bool hovered = hover_.id == UiId::Destination && canEdit;
+        FillRound(g, rcDest_, radius,
+                  hovered ? Mix(theme_.cardBg, theme_.dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0),
+                                0.05f)
+                          : theme_.cardBg);
+        StrokeRound(g, rcDest_, radius, hovered ? theme_.controlStrokeHover : theme_.cardStroke,
+                    S(1));
+        FillRound(g, rcDestIcon_, S(6), theme_.accentSubtle);
+        StrokeRound(g, rcDestIcon_, S(6), theme_.accentBorder, S(1));
+        DrawGlyph(g, kGlyphGlobe, fontIcon_, theme_.accent, rcDestIcon_);
+
+        int textX = rcDestIcon_.right + S(11);
+        int textRight = rcDest_.right - S(34);
+        RECT labelRc{textX, rcDest_.top + S(7), textRight, rcDest_.top + S(21)};
+        DrawLabel(g, L().destination, fontTiny_, theme_.textTertiary, labelRc);
+        std::wstring destText;
+        bool ready = StreamHasKey(streamTarget_) &&
+                     [&] {
+                         std::wstring url = TrimSpaces(CurrentStreamUrl(streamTarget_));
+                         return url.size() > 7 &&
+                                _wcsnicmp(url.c_str(), L"rtmp://", 7) == 0;
+                     }();
+        if (ready) {
+            destText = FormatString(L().destinationReady, StreamTargetName(streamTarget_));
+        } else {
+            destText = L().destinationEmpty;
+        }
+        RECT valueRc{textX, rcDest_.top + S(21), textRight, rcDest_.bottom - S(7)};
+        DrawLabel(g, destText, fontSmallStrong_, ready ? theme_.textPrimary : theme_.textSecondary,
+                  valueRc, StringAlignmentNear, StringTrimmingEllipsisPath);
+        int cy = (rcDest_.top + rcDest_.bottom) / 2;
+        RECT chevron{rcDest_.right - S(30), cy - S(11), rcDest_.right - S(8), cy + S(11)};
+        DrawGlyph(g, kGlyphChevron, fontIconSmall_,
+                  canEdit ? theme_.textTertiary : theme_.textDisabled, chevron);
+        if (focused_ == UiId::Destination) DrawFocusRing(g, rcDest_, radius);
+    }
+
+    // ---- Audio + microphone ---------------------------------------------
+    if (ClipHits(rcAudioLabel_) || ClipHits(rcAudioRow_) || ClipHits(rcMic_)) {
         DrawSectionLabel(g, rcAudioLabel_, L().audio);
+
+        RECT micLabel{rcMic_.left - S(20), rcMic_.top, rcMicSwitch_.left - S(6), rcMic_.bottom};
+        DrawLabel(g, L().microphone, fontSmall_, canEdit ? theme_.textSecondary : theme_.textDisabled,
+                  micLabel, StringAlignmentFar);
+        DrawSwitch(g, rcMicSwitch_, mic_, canEdit, SegSwitchMic);
+        if (focused_ == UiId::MicToggle) DrawFocusRing(g, rcMicSwitch_, S(16));
+
         SegItem items[4];
         int count = AudioOptionCount();
         for (int i = 0; i < count; ++i) items[i] = AudioSegmentItem(i);
-        bool enabled = !recording_ && !starting_ && !stopping_;
-        DrawSegmented(g, rcAudioRow_, items, count, AudioSelectedIndex(), enabled, SegAudio);
+        DrawSegmented(g, rcAudioRow_, items, count, AudioSelectedIndex(), canEdit, SegAudio);
+        for (int i = 0; i < count; ++i) {
+            int mode = AudioOptionMode(i);
+            if (focused_ == AudioUiId(mode))
+                DrawFocusRing(g, rcAudioRow_, S(kRadiusControl));
+        }
     }
 
-    // ---- Record / stop ---------------------------------------------------
-    RECT transport = recording_ ? rcTimer_ : rcRecord_;
-    UnionRect(&transport, &transport, &rcPause_);
-    UnionRect(&transport, &transport, &rcStop_);
-    bool drawTransport = ClipHits(transport);
-    bool busy = starting_ || stopping_;
-    if (drawTransport) {
-    if (!recording_) {
-        std::wstring text = starting_ ? L().startingButton
-                            : stopping_ ? L().savingButton
-                                        : L().start;
-        Color fill = busy ? Mix(theme_.accent, theme_.windowBg, 0.55f) : theme_.accent;
-        DrawButton(g, rcRecord_, text, nullptr, fill, Color(0, 0, 0, 0), theme_.onAccent,
-                   !busy, hover_.id == UiId::Record, pressed_ == UiId::Record);
-        if (!busy) {
-            // A record dot before the label keeps the primary action obvious.
-            float textW = TextBounds(g, text, fontButton_).Width;
-            int dotR = S(5);
-            int cx = rcRecord_.left + (rcRecord_.right - rcRecord_.left) / 2 -
-                     (int)std::lround(textW / 2.0f) - S(14);
-            int cyDot = (rcRecord_.top + rcRecord_.bottom) / 2;
-            FillCircle(g, cx, cyDot, dotR, theme_.onAccent);
-        }
-    } else {
-        bool paused = paused_;
+    // ---- Actions ---------------------------------------------------------
+    if (recording_) {
+        bool paused = paused_ && !liveMode_;
         Color dotColor = paused ? theme_.warning : Rgb(228, 60, 70);
         std::wstring timer =
             FormatDuration(previewMode_ ? previewMs_ : recorder_.ElapsedMs());
@@ -4068,17 +4887,22 @@ void App::PaintHome(Graphics& g) {
                          WithAlpha(dotColor, (BYTE)std::lround((1.0f - phase) * 120.0f)), S(1));
         }
         FillCircle(g, cx, cyDot, S(4), dotColor);
-        RECT timerRc{rcTimer_.left, rcTimer_.top, rcTimer_.right, rcTimer_.bottom};
-        DrawLabel(g, timer, fontTimer_, theme_.textPrimary, timerRc, StringAlignmentCenter);
+        DrawLabel(g, timer, fontTimer_, theme_.textPrimary, rcTimer_, StringAlignmentCenter);
 
-        // Pause / resume: a plain secondary button with a hand-drawn icon keeps
-        // the two glyphs the same weight as the record dot.
-        {
+        if (liveMode_) {
+            float bw = TextBounds(g, L().liveBadge, fontTiny_).Width + S(14);
+            int bx = centerX + (int)std::lround(timerW / 2.0f) + S(14);
+            RECT badge{bx, rcTimer_.top + S(3), bx + (LONG)std::lround(bw), rcTimer_.bottom - S(3)};
+            FillRound(g, badge, S(3), Rgb(210, 40, 52));
+            DrawLabel(g, L().liveBadge, fontTiny_, Rgb(255, 255, 255), badge,
+                      StringAlignmentCenter);
+        }
+
+        if (rcPause_.right > rcPause_.left) {
             std::wstring label = paused ? L().trayResume : L().trayPause;
-            Color fill = pressed_ == UiId::Pause
+            Color fill = (pressed_ == UiId::Pause || hover_.id == UiId::Pause)
                              ? theme_.controlBgHover
-                             : (hover_.id == UiId::Pause ? theme_.controlBgHover
-                                                         : theme_.controlBg);
+                             : theme_.controlBg;
             FillRound(g, rcPause_, S(kRadiusControl), fill);
             StrokeRound(g, rcPause_, S(kRadiusControl), theme_.controlStroke, S(1));
             float tw = TextBounds(g, label, fontButton_).Width;
@@ -4101,50 +4925,70 @@ void App::PaintHome(Graphics& g) {
                 int barH = S(14);
                 FillRound(g, RECT{sx, cyc - barH / 2, sx + barW, cyc + barH / 2}, S(1),
                           theme_.textPrimary);
-                FillRound(g, RECT{sx + S(8), cyc - barH / 2, sx + S(8) + barW, cyc + barH / 2}, S(1),
-                          theme_.textPrimary);
+                FillRound(g, RECT{sx + S(8), cyc - barH / 2, sx + S(8) + barW, cyc + barH / 2},
+                          S(1), theme_.textPrimary);
             }
             RECT labelRc{sx + iconW + S(9), rcPause_.top, rcPause_.right - S(6),
                          rcPause_.bottom};
             DrawLabel(g, label, fontButton_, theme_.textPrimary, labelRc);
+            if (focused_ == UiId::Pause) DrawFocusRing(g, rcPause_, S(kRadiusControl));
         }
 
-        // Stop: the destructive action keeps the brand red and a filled square.
-        {
+        if (rcStop_.right > rcStop_.left) {
+            std::wstring stopLabel = liveMode_ ? L().liveStop : L().stop;
             Color fill = theme_.danger;
             if (pressed_ == UiId::Stop)
                 fill = Mix(theme_.danger, Rgb(0, 0, 0), 0.12f);
             else if (hover_.id == UiId::Stop)
                 fill = theme_.dangerHover;
             FillRound(g, rcStop_, S(kRadiusControl), fill);
-            float tw = TextBounds(g, L().stop, fontButton_).Width;
+            float tw = TextBounds(g, stopLabel, fontButton_).Width;
             int iconW = S(10);
             int total = iconW + S(9) + (int)std::lround(tw);
             int sx = rcStop_.left + ((rcStop_.right - rcStop_.left) - total) / 2;
             int cyc = (rcStop_.top + rcStop_.bottom) / 2;
             FillRound(g, RECT{sx, cyc - S(5), sx + iconW, cyc + S(5)}, S(2), Rgb(255, 255, 255));
             RECT labelRc{sx + iconW + S(9), rcStop_.top, rcStop_.right - S(6), rcStop_.bottom};
-            DrawLabel(g, L().stop, fontButton_, Rgb(255, 255, 255), labelRc);
+            DrawLabel(g, stopLabel, fontButton_, Rgb(255, 255, 255), labelRc);
+            if (focused_ == UiId::Stop) DrawFocusRing(g, rcStop_, S(kRadiusControl));
         }
-    }
+    } else {
+        std::wstring liveText = L().liveStart;
+        if (starting_ && liveMode_)
+            liveText = L().liveStarting;
+        else if (stopping_ && liveMode_)
+            liveText = L().liveStop;
+        std::wstring recordText = starting_ && !liveMode_ ? L().startingButton
+                                  : stopping_ && !liveMode_ ? L().savingButton
+                                                             : L().recordShort;
+
+        Color liveFill = busy ? Mix(theme_.accent, theme_.windowBg, 0.55f) : theme_.accent;
+        DrawButton(g, rcLive_, liveText, kGlyphVideo, liveFill, Color(0, 0, 0, 0),
+                   theme_.onAccent, !busy, hover_.id == UiId::Live, pressed_ == UiId::Live);
+        if (focused_ == UiId::Live) DrawFocusRing(g, rcLive_, S(kRadiusControl));
+
+        DrawButton(g, rcRecord_, recordText, nullptr,
+                   busy ? Mix(theme_.controlBg, theme_.windowBg, 0.35f) : theme_.controlBg,
+                   theme_.controlStroke, busy ? theme_.textDisabled : theme_.textPrimary, !busy,
+                   hover_.id == UiId::Record, pressed_ == UiId::Record);
+        if (rcRecord_.right > rcRecord_.left) {
+            float textW = TextBounds(g, recordText, fontButton_).Width;
+            int cxDot = (rcRecord_.left + rcRecord_.right) / 2 - (int)std::lround(textW / 2.0f) -
+                        S(13);
+            int cyDot = (rcRecord_.top + rcRecord_.bottom) / 2;
+            Color dot = busy ? theme_.textDisabled : Rgb(210, 40, 52);
+            FillCircle(g, cxDot, cyDot, S(4), dot);
+        }
+        if (focused_ == UiId::Record) DrawFocusRing(g, rcRecord_, S(kRadiusControl));
     }
 
-    RECT hint = rcHint_;
-    if (ClipHits(hint)) {
-        DrawLabel(g, L().hotkeyInfo, fontTiny_, theme_.textTertiary, hint, StringAlignmentCenter);
+    if (ClipHits(rcHint_)) {
+        DrawLabel(g, L().hotkeyInfo, fontTiny_, theme_.textTertiary, rcHint_,
+                  StringAlignmentCenter);
     }
 
     PaintFooter(g);
 
-    if (focused_ == UiId::SourceCard) DrawFocusRing(g, rcSource_, radius);
-    int audioCount = AudioOptionCount();
-    for (int i = 0; i < audioCount; ++i) {
-        int mode = AudioOptionMode(i);
-        if (focused_ == AudioUiId(mode)) DrawFocusRing(g, rcAudioRow_, S(kRadiusControl));
-    }
-    if (focused_ == UiId::Record) DrawFocusRing(g, rcRecord_, S(kRadiusControl));
-    if (focused_ == UiId::Pause) DrawFocusRing(g, rcPause_, S(kRadiusControl));
-    if (focused_ == UiId::Stop) DrawFocusRing(g, rcStop_, S(kRadiusControl));
     if (focused_ == UiId::LastFile && !lastFile_.empty())
         DrawFocusRing(g, rcFooterLink_, S(kRadiusControl));
 }
@@ -4338,6 +5182,118 @@ void App::PaintSourceMenu(Graphics& g) {
         RECT thumb{track.left, thumbY, track.right, thumbY + thumbH};
         FillRound(g, thumb, S(1), WithAlpha(theme_.textTertiary, 150));
     }
+
+    g.Restore(state);
+}
+
+void App::PaintStreamDialog(Graphics& g) {
+    float t = std::clamp(streamAnim_.value, 0.0f, 1.0f);
+    float eased = EaseOutCubic(t);
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+
+    SolidBrush scrim(WithAlpha(theme_.scrim, (BYTE)std::lround((float)theme_.scrim.GetA() * eased)));
+    g.FillRectangle(&scrim, ToRectF(client));
+
+    int dy = (int)std::lround((1.0f - eased) * (float)S(8));
+    GraphicsState state = g.Save();
+    g.TranslateTransform(0.0f, (REAL)dy);
+
+    RECT panel = rcStreamPanel_;
+    RECT shadow = panel;
+    OffsetRect(&shadow, 0, S(4));
+    FillRound(g, shadow, S(kRadiusCard), WithAlpha(Rgb(0, 0, 0), (BYTE)std::lround(40.0f * eased)));
+    FillRound(g, panel, S(kRadiusCard), theme_.cardBg);
+    StrokeRound(g, panel, S(kRadiusCard), theme_.cardStroke, S(1));
+
+    DrawLabel(g, L().streamDialogTitle, fontBrand_, theme_.textPrimary, rcStreamTitle_);
+    DrawIconButton(g, rcStreamClose_, kGlyphClose, true, hover_.id == UiId::StreamClose, false);
+    if (focused_ == UiId::StreamClose) DrawFocusRing(g, rcStreamClose_, S(kRadiusControl));
+
+    DrawLabel(g, L().destination, fontTiny_, theme_.textTertiary, rcStreamTargetLabel_);
+    {
+        SegItem items[3] = {{L().destYoutube, UiId::StreamTargetYoutube},
+                            {L().destTwitch, UiId::StreamTargetTwitch},
+                            {L().destCustom, UiId::StreamTargetCustom}};
+        DrawSegmented(g, rcStreamTarget_, items, 3, streamTargetEdit_, true, SegStreamTarget);
+        if (focused_ == UiId::StreamTargetYoutube || focused_ == UiId::StreamTargetTwitch ||
+            focused_ == UiId::StreamTargetCustom)
+            DrawFocusRing(g, rcStreamTarget_, S(kRadiusControl));
+    }
+
+    auto drawField = [&](const RECT& rc, const std::wstring& text, const wchar_t* placeholder,
+                         bool isKey) {
+        bool focused = focused_ == (isKey ? UiId::StreamKey : UiId::StreamUrl);
+        bool invalid = !streamError_.empty() && streamField_ == (isKey ? 1 : 0);
+        FillRound(g, rc, S(kRadiusControl), theme_.segmentBg);
+        StrokeRound(g, rc, S(kRadiusControl),
+                    invalid ? theme_.danger : (focused ? theme_.accent : theme_.controlStroke),
+                    focused || invalid ? S(2) : S(1));
+
+        RECT inner = rc;
+        inner.left += S(10);
+        inner.right -= S(10);
+        bool empty = text.empty();
+        const std::wstring shown = empty ? std::wstring(placeholder) : text;
+        float avail = (float)(inner.right - inner.left);
+        float width = TextBounds(g, shown, fontSmall_).Width;
+        bool overflow = width > avail;
+
+        if (!empty && focused && streamSelectAll_) {
+            float selW = std::min(width, avail);
+            float selX = overflow ? (float)inner.right - selW : (float)inner.left;
+            RectF sel(selX, (REAL)inner.top + S(5), selW, (REAL)(inner.bottom - inner.top) - S(10));
+            SolidBrush brush(theme_.accentSubtle);
+            g.FillRectangle(&brush, sel);
+        }
+
+        Color color = empty ? theme_.textTertiary : theme_.textPrimary;
+        DrawLabel(g, shown, fontSmall_, color, inner,
+                  overflow ? StringAlignmentFar : StringAlignmentNear, StringTrimmingEllipsisPath);
+
+        if (focused && !streamSelectAll_) {
+            Color caret = theme_.accent;
+            int cx = empty ? inner.left
+                           : (overflow ? inner.right - S(1)
+                                       : inner.left + (int)std::lround(std::min(width, avail)));
+            SolidBrush brush(caret);
+            g.FillRectangle(&brush, RectF((REAL)cx, (REAL)inner.top + S(6), 1.0f,
+                                          (REAL)(inner.bottom - inner.top) - S(12)));
+        }
+        if (focused) DrawFocusRing(g, rc, S(kRadiusControl));
+    };
+
+    DrawLabel(g, L().streamUrlLabel, fontTiny_, theme_.textTertiary, rcStreamUrlLabel_);
+    drawField(rcStreamUrl_, streamUrlEdit_, L().streamUrlPlaceholder, false);
+
+    DrawLabel(g, L().streamKeyLabel, fontTiny_, theme_.textTertiary, rcStreamKeyLabel_);
+    {
+        bool canClear = StreamHasKey(streamTargetEdit_) || !streamKeyEdit_.empty();
+        bool hoverClear = hover_.id == UiId::StreamKeyClear && canClear;
+        if (hoverClear) FillRound(g, rcStreamClear_, S(kRadiusControl), theme_.hover);
+        DrawLabel(g, L().streamClearKey, fontTiny_, canClear ? theme_.accent : theme_.textDisabled,
+                  rcStreamClear_, StringAlignmentFar);
+        if (focused_ == UiId::StreamKeyClear)
+            DrawFocusRing(g, rcStreamClear_, S(kRadiusControl));
+    }
+    drawField(rcStreamKey_, streamKeyEdit_, L().streamKeyPlaceholder, true);
+
+    DrawLabel(g, L().streamKeySavedNote, fontTiny_, theme_.textTertiary, rcStreamNote_,
+              StringAlignmentNear, StringTrimmingEllipsisPath);
+    if (!streamError_.empty()) {
+        DrawLabel(g, streamError_, fontSmall_, theme_.danger, rcStreamError_,
+                  StringAlignmentNear, StringTrimmingEllipsisPath);
+    }
+
+    DrawButton(g, rcStreamCancel_, L().streamCancel, nullptr, theme_.controlBg,
+               theme_.controlStroke, theme_.textPrimary, true, hover_.id == UiId::StreamCancel,
+               pressed_ == UiId::StreamCancel);
+    if (focused_ == UiId::StreamCancel)
+        DrawFocusRing(g, rcStreamCancel_, S(kRadiusControl));
+    DrawButton(g, rcStreamSave_, L().streamSave, nullptr, theme_.accent, Color(0, 0, 0, 0),
+               theme_.onAccent, true, hover_.id == UiId::StreamSave,
+               pressed_ == UiId::StreamSave);
+    if (focused_ == UiId::StreamSave) DrawFocusRing(g, rcStreamSave_, S(kRadiusControl));
 
     g.Restore(state);
 }
@@ -4590,10 +5546,41 @@ void App::PaintSceneInspector(Graphics& g) {
         DrawIconButton(g, rcSceneRemove_, kGlyphDelete, !recording_,
                        hover_.id == UiId::SceneRemove, false);
     } else {
-        RECT empty{rcInspector_.left + S(16), rcLayerList_.bottom + S(16),
-                   rcInspector_.right - S(16), rcInspector_.bottom - S(16)};
+        RECT empty = rcSceneEmpty_;
+        if (empty.right <= empty.left || empty.bottom <= empty.top) {
+            empty = RECT{rcInspector_.left + S(16), rcLayerList_.bottom + S(16),
+                         rcInspector_.right - S(16), rcInspector_.bottom - S(16)};
+        }
         DrawLabel(g, L().noLayerSelected, fontSmall_, theme_.textTertiary, empty,
                   StringAlignmentNear, StringTrimmingEllipsisCharacter, true);
+    }
+
+    if (ClipHits(rcLayerActions_)) {
+        bool canEdit = !recording_ && !starting_ && !stopping_;
+        bool hasSelection = SelectedLayerIndex() >= 0;
+        struct ActionButton {
+            RECT rc;
+            const wchar_t* glyph;
+            bool enabled;
+            UiId id;
+        } actions[6] = {
+            {rcLayerUndo_, kGlyphUndo, canEdit && !undoStack_.empty(), UiId::SceneUndo},
+            {rcLayerRedo_, kGlyphRedo, canEdit && !redoStack_.empty(), UiId::SceneRedo},
+            {rcLayerCopy_, kGlyphCopy, canEdit && hasSelection, UiId::SceneCopy},
+            {rcLayerCut_, kGlyphCut, canEdit && hasSelection, UiId::SceneCut},
+            {rcLayerPaste_, kGlyphPaste, canEdit && !layerClipboard_.empty(), UiId::ScenePaste},
+            {rcLayerDuplicate_, kGlyphAdd, canEdit && hasSelection, UiId::SceneDuplicate},
+        };
+        for (const ActionButton& action : actions) {
+            if (action.rc.right <= action.rc.left) continue;
+            if (action.enabled) {
+                FillRound(g, action.rc, S(kRadiusControl), theme_.controlBg);
+                StrokeRound(g, action.rc, S(kRadiusControl), theme_.controlStroke, S(1));
+            }
+            DrawIconButton(g, action.rc, action.glyph, action.enabled,
+                           hover_.id == action.id && action.enabled, false);
+            if (focused_ == action.id) DrawFocusRing(g, action.rc, S(kRadiusControl));
+        }
     }
 
     if (focused_ == UiId::SceneLayer && SelectedLayerIndex() >= 0) {
@@ -4673,7 +5660,9 @@ void App::StopAnimations() {
 bool App::AnimationsActive() const {
     if (themeT_ < 1.0f || pageT_ < 1.0f) return true;
     if (recording_ || starting_ || stopping_) return true;
-    if (settingsAnim_.Active() || menuAnim_.Active() || layerScrollAnim_.Active()) return true;
+    if (settingsAnim_.Active() || menuAnim_.Active() || streamAnim_.Active() ||
+        layerScrollAnim_.Active())
+        return true;
     for (int i = 0; i < SegCount; ++i) {
         if (segInit_[i] && (std::fabs(segAnim_[i] - segTarget_[i]) > 0.001f ||
                             std::fabs(segVel_[i]) > 0.01f))
@@ -4734,6 +5723,8 @@ void App::TickAnimations() {
     settingsAnim_.Step(dt, 520.0f, 40.0f);
     menuAnim_.target = sourceMenuOpen_ ? 1.0f : 0.0f;
     menuAnim_.Step(dt, 520.0f, 40.0f);
+    streamAnim_.target = streamDialogOpen_ ? 1.0f : 0.0f;
+    streamAnim_.Step(dt, 520.0f, 40.0f);
     layerScrollAnim_.target = (float)layerScroll_;
     layerScrollAnim_.Step(dt, 360.0f, 34.0f);
 
@@ -4778,7 +5769,8 @@ void App::TickInvalidateRegion() {
 
     // Page/theme/overlay transitions touch the whole surface; everything else
     // only repaints the control that is moving.
-    if (themeT_ < 1.0f || pageT_ < 1.0f || settingsAnim_.Active() || menuAnim_.Active()) {
+    if (themeT_ < 1.0f || pageT_ < 1.0f || settingsAnim_.Active() || menuAnim_.Active() ||
+        streamAnim_.Active()) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -4838,6 +5830,28 @@ int App::SegmentIndex(const RECT& rc, int count, POINT pt) const {
 }
 
 Hit App::HitTest(POINT pt) const {
+    if (streamDialogOpen_ || streamAnim_.value > 0.001f) {
+        if (!streamDialogOpen_) return {UiId::StreamScrim, -1};
+        POINT hitPt = pt;
+        float eased = EaseOutCubic(std::clamp(streamAnim_.value, 0.0f, 1.0f));
+        hitPt.y -= (int)std::lround((1.0f - eased) * (float)S(8));
+        if (!PtInRect(&rcStreamPanel_, hitPt)) return {UiId::StreamScrim, -1};
+        if (PtInRect(&rcStreamClose_, hitPt)) return {UiId::StreamClose, -1};
+        if (PtInRect(&rcStreamTarget_, hitPt)) {
+            int i = SegmentIndex(rcStreamTarget_, 3, hitPt);
+            return {i == 0   ? UiId::StreamTargetYoutube
+                    : i == 1 ? UiId::StreamTargetTwitch
+                             : UiId::StreamTargetCustom,
+                    -1};
+        }
+        if (PtInRect(&rcStreamClear_, hitPt)) return {UiId::StreamKeyClear, -1};
+        if (PtInRect(&rcStreamUrl_, hitPt)) return {UiId::StreamUrl, -1};
+        if (PtInRect(&rcStreamKey_, hitPt)) return {UiId::StreamKey, -1};
+        if (PtInRect(&rcStreamSave_, hitPt)) return {UiId::StreamSave, -1};
+        if (PtInRect(&rcStreamCancel_, hitPt)) return {UiId::StreamCancel, -1};
+        return {UiId::StreamDialog, -1};
+    }
+
     if (settingsOpen_ || settingsAnim_.value > 0.001f) {
         // The panel is painted slid by a few pixels while it animates; hit-test
         // in the same space so the close button responds immediately.
@@ -4891,6 +5905,12 @@ Hit App::HitTest(POINT pt) const {
             int row = layerScroll_ + (pt.y - rcLayerList_.top) / S(44);
             if (row >= 0 && row < (int)scene_.layers.size()) return {UiId::SceneLayer, row};
         }
+        if (PtInRect(&rcLayerUndo_, pt)) return {UiId::SceneUndo, -1};
+        if (PtInRect(&rcLayerRedo_, pt)) return {UiId::SceneRedo, -1};
+        if (PtInRect(&rcLayerCopy_, pt)) return {UiId::SceneCopy, -1};
+        if (PtInRect(&rcLayerCut_, pt)) return {UiId::SceneCut, -1};
+        if (PtInRect(&rcLayerPaste_, pt)) return {UiId::ScenePaste, -1};
+        if (PtInRect(&rcLayerDuplicate_, pt)) return {UiId::SceneDuplicate, -1};
         if (SelectedLayerIndex() >= 0) {
             if (PtInRect(&rcSceneOpacity_, pt)) return {UiId::SceneOpacity, -1};
             if (PtInRect(&rcSceneKey_, pt)) return {UiId::SceneKey, -1};
@@ -4915,11 +5935,16 @@ Hit App::HitTest(POINT pt) const {
     }
 
     if (PtInRect(&rcGear_, pt)) return {UiId::SettingsButton, -1};
+    if (PtInRect(&rcSceneEditBtn_, pt)) return {UiId::SceneEdit, -1};
     if (PtInRect(&rcSource_, pt)) return {UiId::SourceCard, -1};
+    if (PtInRect(&rcSceneCard_, pt)) return {UiId::SceneEdit, -1};
+    if (PtInRect(&rcDest_, pt)) return {UiId::Destination, -1};
+    if (PtInRect(&rcMic_, pt)) return {UiId::MicToggle, -1};
     int audioCount = AudioOptionCount();
     for (int i = 0; i < audioCount; ++i) {
         if (PtInRect(&rcAudio_[i], pt)) return {AudioUiId(AudioOptionMode(i)), -1};
     }
+    if (PtInRect(&rcLive_, pt) && !starting_ && !stopping_) return {UiId::Live, -1};
     if (PtInRect(&rcRecord_, pt) && !starting_ && !stopping_) return {UiId::Record, -1};
     if (PtInRect(&rcPause_, pt)) return {UiId::Pause, -1};
     if (PtInRect(&rcStop_, pt)) return {UiId::Stop, -1};
@@ -4933,6 +5958,42 @@ RECT App::RectOf(UiId id) const {
         return rcGear_;
     case UiId::SourceCard:
         return rcSource_;
+    case UiId::Destination:
+        return rcDest_;
+    case UiId::MicToggle:
+        return rcMic_;
+    case UiId::Live:
+        return rcLive_;
+    case UiId::SceneUndo:
+        return rcLayerUndo_;
+    case UiId::SceneRedo:
+        return rcLayerRedo_;
+    case UiId::SceneCopy:
+        return rcLayerCopy_;
+    case UiId::SceneCut:
+        return rcLayerCut_;
+    case UiId::ScenePaste:
+        return rcLayerPaste_;
+    case UiId::SceneDuplicate:
+        return rcLayerDuplicate_;
+    case UiId::StreamDialog:
+        return rcStreamPanel_;
+    case UiId::StreamClose:
+        return rcStreamClose_;
+    case UiId::StreamTargetYoutube:
+    case UiId::StreamTargetTwitch:
+    case UiId::StreamTargetCustom:
+        return rcStreamTarget_;
+    case UiId::StreamUrl:
+        return rcStreamUrl_;
+    case UiId::StreamKey:
+        return rcStreamKey_;
+    case UiId::StreamKeyClear:
+        return rcStreamClear_;
+    case UiId::StreamSave:
+        return rcStreamSave_;
+    case UiId::StreamCancel:
+        return rcStreamCancel_;
     case UiId::AudioApp:
     case UiId::AudioSystem:
     case UiId::AudioBoth:
@@ -4973,7 +6034,8 @@ RECT App::RectOf(UiId id) const {
     case UiId::TrayToggle:
         return rcSetTray_;
     case UiId::SceneEdit:
-        return view_ == View::Scene ? rcSceneAdd_ : rcSetScene_;
+        if (settingsOpen_) return rcSetScene_;
+        return view_ == View::Scene ? rcSceneAdd_ : rcSceneEditBtn_;
     case UiId::OpenLog:
         return rcSetLog_;
     case UiId::Back:
@@ -5010,13 +6072,26 @@ RECT App::RectOf(UiId id) const {
 }
 
 std::vector<UiId> App::FocusOrder() const {
+    if (streamDialogOpen_) {
+        return {UiId::StreamClose,
+                UiId::StreamTargetYoutube,
+                UiId::StreamTargetTwitch,
+                UiId::StreamTargetCustom,
+                UiId::StreamUrl,
+                UiId::StreamKey,
+                UiId::StreamKeyClear,
+                UiId::StreamCancel,
+                UiId::StreamSave};
+    }
     if (settingsOpen_) {
         return {UiId::SettingsClose, UiId::ThemeSystem, UiId::LangVi, UiId::Fps30,
                 UiId::QualityStandard, UiId::Folder, UiId::MinimizeToggle, UiId::TrayToggle,
                 UiId::SceneEdit, UiId::OpenLog};
     }
     if (view_ == View::Scene) {
-        std::vector<UiId> order{UiId::Back, UiId::SceneBg, UiId::SceneAdd, UiId::SceneClear};
+        std::vector<UiId> order{UiId::Back, UiId::SceneBg, UiId::SceneAdd, UiId::SceneClear,
+                                UiId::SceneUndo, UiId::SceneRedo, UiId::SceneCopy, UiId::SceneCut,
+                                UiId::ScenePaste, UiId::SceneDuplicate};
         if (SelectedLayerIndex() >= 0) {
             order.push_back(UiId::SceneLayer);
             order.push_back(UiId::SceneCanvas);
@@ -5029,13 +6104,15 @@ std::vector<UiId> App::FocusOrder() const {
         }
         return order;
     }
-    std::vector<UiId> order{UiId::SettingsButton, UiId::SourceCard};
+    std::vector<UiId> order{UiId::SettingsButton, UiId::SceneEdit, UiId::SourceCard,
+                            UiId::Destination, UiId::MicToggle};
     int count = AudioOptionCount();
     for (int i = 0; i < count; ++i) order.push_back(AudioUiId(AudioOptionMode(i)));
     if (recording_) {
-        order.push_back(UiId::Pause);
+        if (!liveMode_) order.push_back(UiId::Pause);
         order.push_back(UiId::Stop);
     } else {
+        order.push_back(UiId::Live);
         order.push_back(UiId::Record);
     }
     if (!lastFile_.empty()) order.push_back(UiId::LastFile);
@@ -5063,6 +6140,22 @@ void App::HandleArrowKey(int vk) {
     if (focused_ == UiId::None) {
         auto order = FocusOrder();
         if (!order.empty()) focused_ = order[0];
+    }
+
+    if (streamDialogOpen_) {
+        if (focused_ == UiId::StreamTargetYoutube || focused_ == UiId::StreamTargetTwitch ||
+            focused_ == UiId::StreamTargetCustom) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            int next = std::clamp(streamTargetEdit_ + (vk == VK_LEFT ? -1 : 1), 0, 2);
+            if (next != streamTargetEdit_) SelectStreamTarget(next);
+        } else if (focused_ == UiId::StreamUrl || focused_ == UiId::StreamKey) {
+            if (vk != VK_UP && vk != VK_DOWN) return;
+            focused_ = focused_ == UiId::StreamUrl ? UiId::StreamKey : UiId::StreamUrl;
+            streamField_ = focused_ == UiId::StreamUrl ? 0 : 1;
+            streamSelectAll_ = false;
+            InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        }
+        return;
     }
 
     if (settingsOpen_) {
@@ -5135,6 +6228,7 @@ void App::HandleArrowKey(int vk) {
             if (index < 0) return;
             if (vk != VK_LEFT && vk != VK_RIGHT && vk != VK_UP && vk != VK_DOWN) return;
             float step = (GetKeyState(VK_SHIFT) & 0x8000) ? 0.02f : 0.005f;
+            PushUndoSnapshot();
             NormRect& rect = scene_.layers[index].rect;
             if (vk == VK_LEFT) rect.x -= step;
             if (vk == VK_RIGHT) rect.x += step;
@@ -5151,6 +6245,7 @@ void App::HandleArrowKey(int vk) {
             if (vk != VK_LEFT && vk != VK_RIGHT) return;
             int index = SelectedLayerIndex();
             if (index < 0) return;
+            PushUndoSnapshot();
             if (focused_ == UiId::SceneOpacity) {
                 float value = scene_.layers[index].opacity + (vk == VK_RIGHT ? 0.05f : -0.05f);
                 scene_.layers[index].opacity = std::clamp(value, 0.05f, 1.0f);
@@ -5172,6 +6267,12 @@ void App::HandleArrowKey(int vk) {
             if (vk == VK_LEFT || vk == VK_RIGHT) MoveSelectedLayer(focused_ == UiId::SceneUp ? -1 : 1);
             return;
         }
+        return;
+    }
+
+    if (focused_ == UiId::Destination || focused_ == UiId::MicToggle) {
+        if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN)
+            Activate(focused_);
         return;
     }
 
@@ -5203,6 +6304,53 @@ void App::Activate(UiId id) {
         OpenSettings(false);
         break;
     case UiId::SettingsPanel:
+        break;
+    case UiId::StreamDialog:
+        break;
+    case UiId::StreamScrim:
+    case UiId::StreamClose:
+    case UiId::StreamCancel:
+        CloseStreamDialog();
+        break;
+    case UiId::StreamTargetYoutube:
+        SelectStreamTarget(0);
+        break;
+    case UiId::StreamTargetTwitch:
+        SelectStreamTarget(1);
+        break;
+    case UiId::StreamTargetCustom:
+        SelectStreamTarget(2);
+        break;
+    case UiId::StreamUrl:
+        focused_ = UiId::StreamUrl;
+        streamField_ = 0;
+        streamSelectAll_ = false;
+        InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        break;
+    case UiId::StreamKey:
+        focused_ = UiId::StreamKey;
+        streamField_ = 1;
+        streamSelectAll_ = false;
+        InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        break;
+    case UiId::StreamKeyClear:
+        ClearStreamKey();
+        break;
+    case UiId::StreamSave:
+        SaveStreamDialog();
+        break;
+    case UiId::Destination:
+        if (!busy) OpenStreamDialog();
+        break;
+    case UiId::MicToggle:
+        if (busy) break;
+        mic_ = !mic_;
+        SaveSettings();
+        UpdateStatusText();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::Live:
+        if (!busy) ToggleLive();
         break;
     case UiId::ThemeSystem:
     case UiId::ThemeLight:
@@ -5326,15 +6474,26 @@ void App::Activate(UiId id) {
         if (!busy) AddSceneLayer();
         break;
     case UiId::SceneClear:
-        if (!busy && !scene_.layers.empty()) {
-            scene_.layers.clear();
-            selectedLayer_ = -1;
-            layerScroll_ = 0;
-            SaveScene();
-            UpdatePreview(true);
-            Layout();
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
+        if (!busy) ClearSceneLayers();
+        break;
+    case UiId::SceneUndo:
+        UndoLayerEdit();
+        break;
+    case UiId::SceneRedo:
+        RedoLayerEdit();
+        break;
+    case UiId::SceneCopy:
+        CopySelectedLayer();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::SceneCut:
+        CutSelectedLayer();
+        break;
+    case UiId::ScenePaste:
+        PasteLayer();
+        break;
+    case UiId::SceneDuplicate:
+        DuplicateSelectedLayer();
         break;
     case UiId::SceneUp:
         MoveSelectedLayer(-1);
@@ -5351,6 +6510,7 @@ void App::Activate(UiId id) {
             if (index >= 0) {
                 // Audio only affects the recorder; the live preview does not
                 // need a capture restart for it.
+                PushUndoSnapshot();
                 scene_.layers[index].audio = !scene_.layers[index].audio;
                 SaveScene();
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -5360,6 +6520,7 @@ void App::Activate(UiId id) {
     case UiId::SceneKey: {
         int index = SelectedLayerIndex();
         if (!busy && index >= 0) {
+            PushUndoSnapshot();
             scene_.layers[index].key = (scene_.layers[index].key + 1) % 4;
             SaveScene();
             PushSceneToRecorder();
@@ -5417,6 +6578,176 @@ void App::OpenSourceMenu(bool open) {
     menuAnim_.target = open ? 1.0f : 0.0f;
     StartAnimations();
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::OpenStreamDialog(bool startOnSave) {
+    if (recording_ || starting_ || stopping_) return;
+    if (settingsOpen_) {
+        settingsOpen_ = false;
+        settingsAnim_.Reset(0.0f);
+    }
+    if (sourceMenuOpen_) {
+        sourceMenuOpen_ = false;
+        menuAnim_.Reset(0.0f);
+    }
+    streamStartOnSave_ = startOnSave;
+    streamDialogOpen_ = true;
+    streamTargetEdit_ = std::clamp(streamTarget_, 0, 2);
+    for (int i = 0; i < 3; ++i) {
+        streamUrlDrafts_[i] = CurrentStreamUrl(i);
+    }
+    streamUrlEdit_ = streamUrlDrafts_[streamTargetEdit_];
+    streamKeyEdit_.clear();
+    streamError_.clear();
+    streamField_ = 1;
+    streamSelectAll_ = false;
+    focused_ = UiId::StreamKey;
+    LayoutStreamDialog();
+    streamAnim_.Reset(0.0f);
+    streamAnim_.target = 1.0f;
+    StartAnimations();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::CloseStreamDialog() {
+    if (!streamDialogOpen_) return;
+    streamDialogOpen_ = false;
+    streamStartOnSave_ = false;
+    streamAnim_.target = 0.0f;
+    focused_ = UiId::Destination;
+    StartAnimations();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::SelectStreamTarget(int target) {
+    if (!streamDialogOpen_) return;
+    target = std::clamp(target, 0, 2);
+    streamUrlDrafts_[streamTargetEdit_] = streamUrlEdit_;
+    streamTargetEdit_ = target;
+    if (streamUrlDrafts_[target].empty()) streamUrlDrafts_[target] = DefaultStreamUrl(target);
+    streamUrlEdit_ = streamUrlDrafts_[target];
+    streamKeyEdit_.clear();
+    streamError_.clear();
+    streamField_ = 1;
+    streamSelectAll_ = false;
+    focused_ = target == 0 ? UiId::StreamTargetYoutube
+                           : (target == 1 ? UiId::StreamTargetTwitch : UiId::StreamTargetCustom);
+    InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+}
+
+void App::SaveStreamDialog() {
+    if (!streamDialogOpen_) return;
+    std::wstring url = TrimSpaces(streamUrlEdit_);
+    std::wstring key = TrimSpaces(streamKeyEdit_);
+    if (url.size() <= 7 || _wcsnicmp(url.c_str(), L"rtmp://", 7) != 0) {
+        streamField_ = 0;
+        streamSelectAll_ = false;
+        focused_ = UiId::StreamUrl;
+        streamError_ = L().streamErrUrl;
+        InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        return;
+    }
+    int target = std::clamp(streamTargetEdit_, 0, 2);
+    if (!key.empty()) {
+        if (!SaveSecret(StreamSecretTarget(target), key)) {
+            focused_ = UiId::StreamKey;
+            streamField_ = 1;
+            streamError_ = L().streamErrSave;
+            InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+            return;
+        }
+    } else if (!StreamHasKey(target)) {
+        focused_ = UiId::StreamKey;
+        streamField_ = 1;
+        streamSelectAll_ = false;
+        streamError_ = L().streamErrKey;
+        InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        return;
+    }
+    streamUrls_[target] = url;
+    streamUrlDrafts_[target] = url;
+    streamTarget_ = target;
+    SaveSettings();
+    bool startNow = streamStartOnSave_;
+    CloseStreamDialog();
+    UpdateStatusText();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (startNow) BeginCapture(true);
+}
+
+void App::ClearStreamKey() {
+    if (!streamDialogOpen_) return;
+    int target = std::clamp(streamTargetEdit_, 0, 2);
+    if (StreamHasKey(target) && !DeleteSecret(StreamSecretTarget(target))) {
+        streamError_ = L().streamErrSave;
+        InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+        return;
+    }
+    streamKeyEdit_.clear();
+    streamSelectAll_ = false;
+    streamError_.clear();
+    InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+}
+
+void App::HandleTextChar(wchar_t ch) {
+    if (!streamDialogOpen_) return;
+    if (focused_ != UiId::StreamUrl && focused_ != UiId::StreamKey) return;
+    int field = focused_ == UiId::StreamUrl ? 0 : 1;
+    streamField_ = field;
+    std::wstring* text = field == 0 ? &streamUrlEdit_ : &streamKeyEdit_;
+    if (ch == L'\b') {
+        if (streamSelectAll_) {
+            text->clear();
+            streamSelectAll_ = false;
+        } else if (!text->empty()) {
+            text->pop_back();
+        }
+    } else if (ch >= 32 && ch != 127) {
+        if (streamSelectAll_) {
+            text->clear();
+            streamSelectAll_ = false;
+        }
+        if (text->size() < 512) text->push_back(ch);
+    } else {
+        return;
+    }
+    streamError_.clear();
+    InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
+}
+
+void App::PasteIntoTextField() {
+    if (!streamDialogOpen_) return;
+    if (focused_ != UiId::StreamUrl && focused_ != UiId::StreamKey) return;
+    if (!OpenClipboard(hwnd_)) return;
+    std::wstring text;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(data))) {
+            text = p;
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    if (text.empty()) return;
+    std::wstring cleaned;
+    for (wchar_t ch : text) {
+        if (ch == L'\r' || ch == L'\n' || ch == L'\t')
+            cleaned.push_back(L' ');
+        else if (ch >= 32 && ch != 127)
+            cleaned.push_back(ch);
+    }
+    cleaned = TrimSpaces(cleaned);
+    if (cleaned.empty()) return;
+    std::wstring* target = focused_ == UiId::StreamUrl ? &streamUrlEdit_ : &streamKeyEdit_;
+    if (streamSelectAll_) {
+        target->clear();
+        streamSelectAll_ = false;
+    }
+    if (target->size() < 512) {
+        size_t room = 512 - target->size();
+        target->append(cleaned.substr(0, room));
+    }
+    streamError_.clear();
+    InvalidateRect(hwnd_, &rcStreamPanel_, FALSE);
 }
 
 void App::BuildSourceMenu() {
@@ -5479,6 +6810,7 @@ void App::ActivateMenuRow(int row) {
         OnViewChanged();
     } else {
         Layout();
+        UpdatePreview(true);
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -5493,7 +6825,7 @@ void App::OnViewChanged() {
     settingsAnim_.Reset(0.0f);
     hover_ = {};
     pressed_ = UiId::None;
-    focused_ = view_ == View::Scene ? UiId::Back : UiId::SourceCard;
+    focused_ = view_ == View::Scene ? UiId::Back : UiId::SceneEdit;
     if (view_ == View::Scene) {
         // The editor only needs the monitor list for the background choice; the
         // window lists come from the cached scan. Refresh both off the UI thread
@@ -5502,8 +6834,8 @@ void App::OnViewChanged() {
         RequestSourceScan(false);
         UpdatePreview(true);
     } else {
-        StopPreview();
         RequestSourceScan(false);
+        UpdatePreview(false);
     }
     pageT_ = 0.0f;
     ResizeForView(view_ == View::Scene);
@@ -5597,8 +6929,9 @@ void App::SetupDemoData() {
     }
     selectedWindow_ = windows_.front().hwnd;
     screenMode_ = false;
-    sceneMode_ = false;
+    sceneMode_ = true;
     audioMode_ = 0;
+    mic_ = true;
     folder_ = L"D:\\Recordings";
 }
 
@@ -5615,6 +6948,10 @@ int RunHeadless(int argc, wchar_t** argv) {
     bool sceneMode = false;
     HWND sceneBackground = nullptr;
     std::vector<HWND> sceneLayers;
+    bool live = false;
+    bool mic = false;
+    std::wstring liveUrl;
+    std::wstring liveKey;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring arg = argv[i];
@@ -5660,16 +6997,28 @@ int RunHeadless(int argc, wchar_t** argv) {
             processId = (DWORD)_wtoi(next(L"--pid").c_str());
         } else if (arg == L"--out") {
             output = next(L"--out");
+        } else if (arg == L"--stream") {
+            live = true;
+            liveUrl = next(L"--stream");
+            liveKey = next(L"--stream");
+        } else if (arg == L"--mic") {
+            mic = true;
         }
     }
 
-    if (output.empty()) {
+    if (!live && output.empty()) {
         LogLine(L"Headless: missing --out");
         return 2;
     }
+    if (live && (liveUrl.empty() || liveKey.empty())) {
+        LogLine(L"Headless: --stream needs <url> <key>");
+        return 2;
+    }
 
-    wchar_t full[MAX_PATH * 2]{};
-    if (GetFullPathNameW(output.c_str(), (DWORD)_countof(full), full, nullptr)) output = full;
+    if (!output.empty()) {
+        wchar_t full[MAX_PATH * 2]{};
+        if (GetFullPathNameW(output.c_str(), (DWORD)_countof(full), full, nullptr)) output = full;
+    }
 
     RecordSettings settings;
     settings.captureWindow = captureWindow;
@@ -5679,6 +7028,10 @@ int RunHeadless(int argc, wchar_t** argv) {
     settings.quality = high ? Quality::High : Quality::Standard;
     settings.audioEnabled = audioMode != 2;
     settings.systemAudio = audioMode == 1 || audioMode == 3;
+    settings.mic = mic;
+    settings.live = live;
+    settings.liveUrl = liveUrl;
+    settings.liveKey = liveKey;
     settings.outputPath = output;
 
     if (sceneMode) {
@@ -5766,6 +7119,16 @@ int RunHeadless(int argc, wchar_t** argv) {
     recorder.Stop();
     Sleep(250);
 
+    if (live) {
+        bool ok = recorder.FramesWritten() > 0 && recorder.LastError().empty();
+        LogLine(L"Headless stream finished: %ls (%llu frames, %llu dropped, %llu ms) ok=%d err=%ls",
+                liveUrl.c_str(), (unsigned long long)recorder.FramesWritten(),
+                (unsigned long long)recorder.FramesDropped(),
+                (unsigned long long)recorder.LastDurationMs(), ok ? 1 : 0,
+                recorder.LastError().c_str());
+        return ok ? 0 : 6;
+    }
+
     bool ok = FileExists(output) && FileSize(output) > 1000;
     LogLine(L"Headless finished: %ls (%llu bytes, %llu ms, %llu frames, %llu dropped) ok=%d",
             output.c_str(), (unsigned long long)FileSize(output),
@@ -5796,6 +7159,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
         std::wstring arg = argv[i];
         if (!_wcsicmp(arg.c_str(), L"--record")) {
             headless = true;
+        } else if (!_wcsicmp(arg.c_str(), L"--stream")) {
+            headless = true;
         } else if (!_wcsicmp(arg.c_str(), L"--preview") && i + 1 < argc) {
             previewPath = argv[++i];
         } else if (!_wcsicmp(arg.c_str(), L"--preview-hud") && i + 1 < argc) {
@@ -5819,6 +7184,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
             if (!_wcsicmp(value.c_str(), L"settings")) previewTab = Tab::Settings;
             else if (!_wcsicmp(value.c_str(), L"scene")) previewTab = Tab::Scene;
             else if (!_wcsicmp(value.c_str(), L"menu")) previewTab = Tab::Menu;
+            else if (!_wcsicmp(value.c_str(), L"stream")) previewTab = Tab::Stream;
         }
     }
 
@@ -5856,13 +7222,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
                      ? 0
                      : 1;
     } else {
-        App app;
-        if (SUCCEEDED(app.Create(instance, showCommand))) {
-            result = app.RunMessageLoop();
+        // One EasyCapture per user session: a second launch wakes the existing
+        // window instead of creating another tray icon.
+        HANDLE singleMutex = CreateMutexW(nullptr, TRUE, L"Local\\EasyCaptureSingleInstance");
+        bool alreadyRunning = singleMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+        if (alreadyRunning) {
+            HWND existing = nullptr;
+            for (int attempt = 0; attempt < 40 && !existing; ++attempt) {
+                existing = FindWindowW(kClassName, nullptr);
+                if (!existing) Sleep(50);
+            }
+            if (existing) {
+                PostMessageW(existing, WM_EC_ACTIVATE, 0, 0);
+                result = 0;
+            }
+            CloseHandle(singleMutex);
+            singleMutex = nullptr;
         } else {
-            MessageBoxW(nullptr, L"Không tạo được cửa sổ ứng dụng.", L"EasyCapture",
-                        MB_OK | MB_ICONERROR);
-            result = 1;
+            App app;
+            if (SUCCEEDED(app.Create(instance, showCommand))) {
+                result = app.RunMessageLoop();
+            } else {
+                MessageBoxW(nullptr, L"Không tạo được cửa sổ ứng dụng.", L"EasyCapture",
+                            MB_OK | MB_ICONERROR);
+                result = 1;
+            }
+            if (singleMutex) {
+                ReleaseMutex(singleMutex);
+                CloseHandle(singleMutex);
+                singleMutex = nullptr;
+            }
         }
     }
 

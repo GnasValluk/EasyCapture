@@ -126,6 +126,37 @@ struct Strings {
     const wchar_t* audioSystemShort;
     const wchar_t* audioBothShort;
     const wchar_t* audioNoneShort;
+
+    // Live streaming (1.5.0).
+    const wchar_t* liveStart;
+    const wchar_t* liveStarting;
+    const wchar_t* liveStop;
+    const wchar_t* liveEnded;
+    const wchar_t* liveBadge;
+    const wchar_t* recordShort;
+    const wchar_t* microphone;
+    const wchar_t* destination;
+    const wchar_t* destinationEmpty;
+    const wchar_t* destinationReady;
+    const wchar_t* destYoutube;
+    const wchar_t* destTwitch;
+    const wchar_t* destCustom;
+    const wchar_t* streamDialogTitle;
+    const wchar_t* streamUrlLabel;
+    const wchar_t* streamUrlPlaceholder;
+    const wchar_t* streamKeyLabel;
+    const wchar_t* streamKeyPlaceholder;
+    const wchar_t* streamKeySavedNote;
+    const wchar_t* streamSave;
+    const wchar_t* streamCancel;
+    const wchar_t* streamClearKey;
+    const wchar_t* streamErrUrl;
+    const wchar_t* streamErrKey;
+    const wchar_t* streamErrSave;
+    const wchar_t* errNoStreamKey;
+    const wchar_t* liveStatusFmt;
+    const wchar_t* trayLive;
+    const wchar_t* trayStopLive;
 };
 
 inline const Strings kStringsVi = {
@@ -175,7 +206,7 @@ inline const Strings kStringsVi = {
     L"Hiện thanh điều khiển nhỏ để tạm dừng, tiếp tục hoặc dừng.",
     L"Giới thiệu",
     L"EasyCapture %s",
-    L"F9 quay / dừng  ·  F8 tạm dừng  ·  Ctrl+Alt+E mở app",
+    L"F10 phát / dừng  ·  F9 ghi / dừng  ·  F8 tạm dừng  ·  Ctrl+Alt+E mở app",
     L"Mở tệp log",
     L"Xong",
     L"%u × %u  ·  ~%u Mbps",
@@ -208,7 +239,7 @@ inline const Strings kStringsVi = {
     L"Tách màu",
     L"Tiếng",
     L"Chưa có lớp nào. Bấm “Thêm cửa sổ” để đưa một ứng dụng vào cảnh.",
-    L"Kéo để di chuyển, kéo góc để đổi kích thước.",
+    L"Kéo để di chuyển, kéo góc để đổi cỡ · Ctrl+C/V · Ctrl+Z",
     L"Lớp  ·  %d",
     L"%d lớp trên nền %s",
     L"Sửa cảnh",
@@ -218,7 +249,7 @@ inline const Strings kStringsVi = {
     L"Hồng",
     L"Xanh dương",
     L"Cảnh + Hệ thống",
-    L"Cảnh quay chưa có nền. Hãy chọn nền trong tab Cảnh.",
+    L"Cảnh quay chưa có nền. Hãy chọn nền trong trình sửa cảnh.",
     L"Chọn nền cho cảnh",
     L"Thêm cửa sổ vào cảnh",
 
@@ -243,6 +274,36 @@ inline const Strings kStringsVi = {
     L"Hệ thống",
     L"Cả hai",
     L"Tắt",
+
+    L"Phát trực tiếp",
+    L"Đang kết nối…",
+    L"Dừng phát",
+    L"Đã dừng phát trực tiếp",
+    L"LIVE",
+    L"Ghi",
+    L"Micro",
+    L"Đích phát",
+    L"Chưa có stream key — bấm để cấu hình",
+    L"Đã lưu key  ·  %s",
+    L"YouTube",
+    L"Twitch",
+    L"Tuỳ chỉnh",
+    L"Cấu hình phát trực tiếp",
+    L"URL máy chủ (RTMP)",
+    L"rtmp://máy-chủ/ứng-dụng",
+    L"Stream key",
+    L"Dán stream key…",
+    L"Key đã lưu an toàn. Nhập key mới để thay thế.",
+    L"Lưu",
+    L"Huỷ",
+    L"Xoá key",
+    L"URL phải bắt đầu bằng rtmp://",
+    L"Hãy nhập stream key.",
+    L"Không lưu được stream key vào Windows Credential Manager.",
+    L"Chưa có stream key. Hãy cấu hình đích phát trước.",
+    L"LIVE %s  ·  %u kbps  ·  %llu bỏ",
+    L"Phát trực tiếp",
+    L"Dừng phát trực tiếp",
 };
 
 inline const Strings kStringsEn = {
@@ -292,7 +353,7 @@ inline const Strings kStringsEn = {
     L"Shows a small control bar to pause, resume or stop.",
     L"About",
     L"EasyCapture %s",
-    L"F9 start / stop  ·  F8 pause  ·  Ctrl+Alt+E open app",
+    L"F10 go live / stop  ·  F9 record / stop  ·  F8 pause  ·  Ctrl+Alt+E open app",
     L"Open log",
     L"Done",
     L"%u × %u  ·  ~%u Mbps",
@@ -325,7 +386,7 @@ inline const Strings kStringsEn = {
     L"Chroma key",
     L"Audio",
     L"No layers yet. Press “Add window” to put an app into the scene.",
-    L"Drag to move, drag a corner to resize.",
+    L"Drag to move, drag a corner to resize · Ctrl+C/V · Ctrl+Z",
     L"Layers  ·  %d",
     L"%d layers over %s",
     L"Edit scene",
@@ -335,7 +396,7 @@ inline const Strings kStringsEn = {
     L"Magenta",
     L"Blue",
     L"Scene + System",
-    L"The scene has no background. Choose one in the Scene tab.",
+    L"The scene has no background. Choose one in the scene editor.",
     L"Choose a background for the scene",
     L"Add a window to the scene",
 
@@ -360,6 +421,36 @@ inline const Strings kStringsEn = {
     L"System",
     L"Both",
     L"Off",
+
+    L"Go live",
+    L"Connecting…",
+    L"Stop streaming",
+    L"Live stream ended",
+    L"LIVE",
+    L"Record",
+    L"Microphone",
+    L"Destination",
+    L"No stream key yet — click to configure",
+    L"Key saved  ·  %s",
+    L"YouTube",
+    L"Twitch",
+    L"Custom",
+    L"Live stream settings",
+    L"Server URL (RTMP)",
+    L"rtmp://host/app",
+    L"Stream key",
+    L"Paste stream key…",
+    L"Key is stored securely. Enter a new one to replace it.",
+    L"Save",
+    L"Cancel",
+    L"Clear key",
+    L"URL must start with rtmp://",
+    L"Enter a stream key.",
+    L"Could not save the stream key in Windows Credential Manager.",
+    L"No stream key yet. Configure the destination first.",
+    L"LIVE %s  ·  %u kbps  ·  %llu dropped",
+    L"Go live",
+    L"Stop streaming",
 };
 
 inline const Strings& LocalizedStrings(Lang lang) {

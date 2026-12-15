@@ -3,8 +3,8 @@
 > Tệp này là “bộ nhớ” của dự án. Nếu phiên làm việc bị mất, đọc từ trên xuống là biết
 > đang ở đâu, làm gì tiếp và tại sao lại chọn cách đó. Cập nhật tệp này sau mỗi mốc.
 
-- Phiên bản đang phát hành: **1.4.0** (commit `653adf3`, tag `v1.4.0`)
-- Phiên bản đang hoàn thiện: **1.5.0** (code + docs + test xong; chờ commit/tag/release)
+- Phiên bản đang phát hành: **1.5.0** (commit `2682fd2`, tag `v1.5.0`, GitHub release đã đăng)
+- Phiên bản tiếp theo: **1.6.0** (chưa bắt đầu — xem mục “Chưa làm”)
 - Nhánh: `main`
 
 ---
@@ -98,8 +98,9 @@ WASAPI mic ──────┘
 
 ### Việc còn lại
 
-- [ ] Commit, tag `v1.5.0`, push, tạo GitHub release kèm `bin\EasyCapture.exe` và ghi chú
-      song ngữ; sau đó cập nhật mục “Phiên bản đang phát hành” ở tệp này.
+- [x] Commit `2682fd2`, tag `v1.5.0`, push `main` + tag, tạo GitHub release kèm
+      `bin\EasyCapture.exe` và ghi chú song ngữ; cập nhật mục “Phiên bản đang phát hành”.
+- [ ] Bắt đầu 1.6.0: RTMPS/Facebook, phát + ghi đồng thời, virtual camera/NDI (theo nhu cầu).
 
 ### Chưa làm (để 1.6.0)
 
@@ -166,3 +167,6 @@ bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-
   test single-instance OK; kiểm tra ảnh preview Vi/En/Sáng/Tối.
 - **2026-12-15**: bump 1.5.0 (`main.cpp`, `app.rc`); cập nhật README/CONTRIBUTING/SECURITY;
   sinh lại toàn bộ ảnh docs (thêm `stream*.png`). Chờ commit/tag/release.
+- **2026-12-15**: phát hành 1.5.0 — commit `2682fd2`, tag `v1.5.0`, đã push `main` + tag,
+  GitHub release `EasyCapture 1.5.0` kèm `EasyCapture.exe` (1.15 MB).
+  https://github.com/GnasValluk/EasyCapture/releases/tag/v1.5.0

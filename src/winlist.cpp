@@ -2,6 +2,9 @@
 
 #include <dwmapi.h>
 
+#include <mutex>
+#include <unordered_map>
+
 namespace ec {
 
 namespace {
@@ -13,7 +16,41 @@ bool IsCloaked(HWND hwnd) {
     return false;
 }
 
-std::wstring ProcessNameForPid(DWORD pid) {
+// Enumerating windows is called every few seconds while the launcher is open,
+// so the two genuinely expensive parts - opening the process for its friendly
+// name and turning every window icon into a GDI+ bitmap - are cached for the
+// lifetime of the process. Without the caches a single refresh allocated dozens
+// of bitmaps and hit the disk for every window, which is what made the UI
+// hitch every three seconds and lock up when opening the scene editor.
+struct WindowCache {
+    std::mutex mutex;
+    std::unordered_map<DWORD, std::wstring> processNames;
+    struct IconEntry {
+        DWORD pid = 0;
+        std::shared_ptr<Gdiplus::Bitmap> bitmap;
+    };
+    std::unordered_map<HWND, IconEntry> icons;
+};
+
+WindowCache& Cache() {
+    static WindowCache cache;
+    return cache;
+}
+
+std::shared_ptr<Gdiplus::Bitmap> IconToBitmap(HICON icon, bool takeOwnership) {
+    if (!icon) return nullptr;
+    HICON copy = takeOwnership ? icon : CopyIcon(icon);
+    if (!copy) return nullptr;
+    std::shared_ptr<Gdiplus::Bitmap> bitmap;
+    {
+        auto created = std::make_shared<Gdiplus::Bitmap>(copy);
+        if (created->GetLastStatus() == Gdiplus::Ok) bitmap = std::move(created);
+    }
+    DestroyIcon(copy);
+    return bitmap;
+}
+
+std::wstring QueryProcessName(DWORD pid) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return L"";
     wchar_t path[MAX_PATH * 2]{};
@@ -29,13 +66,70 @@ std::wstring ProcessNameForPid(DWORD pid) {
     return name;
 }
 
-std::shared_ptr<Gdiplus::Bitmap> IconToBitmap(HICON icon) {
-    if (!icon) return nullptr;
-    HICON copy = CopyIcon(icon);
-    if (!copy) return nullptr;
-    auto bitmap = std::make_shared<Gdiplus::Bitmap>(copy);
-    DestroyIcon(copy);
-    if (bitmap->GetLastStatus() != Gdiplus::Ok) return nullptr;
+std::wstring ProcessNameForPid(DWORD pid) {
+    WindowCache& cache = Cache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.processNames.find(pid);
+        if (it != cache.processNames.end()) return it->second;
+    }
+    std::wstring name = QueryProcessName(pid);
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.processNames.emplace(pid, name);
+    return name;
+}
+
+// Never send a message to a window that is not responding: SMTO_ABORTIFHUNG
+// plus a short timeout keeps a single hung app from stalling the enumeration.
+HICON WindowIcon(HWND hwnd) {
+    // Most windows publish their icon on the window class, which costs nothing
+    // to read. Only ask the window itself when the class has no icon.
+    HICON icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
+    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
+    if (!icon) {
+        LRESULT result = 0;
+        if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 40,
+                                (PDWORD_PTR)&result) &&
+            result) {
+            icon = (HICON)result;
+        }
+    }
+    if (icon) return icon;
+
+    // Last resort: the executable icon, resolved by IconForWindow.
+    return nullptr;
+}
+
+std::shared_ptr<Gdiplus::Bitmap> IconForWindow(HWND hwnd, DWORD pid) {
+    WindowCache& cache = Cache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.icons.find(hwnd);
+        if (it != cache.icons.end() && it->second.pid == pid) return it->second.bitmap;
+    }
+
+    std::shared_ptr<Gdiplus::Bitmap> bitmap;
+    if (HICON icon = WindowIcon(hwnd)) {
+        // Icons owned by a window must not be destroyed, so copy them.
+        bitmap = IconToBitmap(icon, /*takeOwnership=*/false);
+    }
+    if (!bitmap) {
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (process) {
+            wchar_t exe[MAX_PATH * 2]{};
+            DWORD size = (DWORD)_countof(exe);
+            if (QueryFullProcessImageNameW(process, 0, exe, &size)) {
+                HICON large = nullptr;
+                if (ExtractIconExW(exe, 0, &large, nullptr, 1) > 0 && large)
+                    bitmap = IconToBitmap(large, /*takeOwnership=*/true);
+            }
+            CloseHandle(process);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.icons.size() > 512) cache.icons.clear();
+    cache.icons[hwnd] = WindowCache::IconEntry{pid, bitmap};
     return bitmap;
 }
 
@@ -79,41 +173,7 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     window.pid = pid;
     window.title = title;
     window.process = ProcessNameForPid(pid);
-
-    HICON icon = nullptr;
-    LRESULT iconResult = 0;
-    if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 60,
-                            (PDWORD_PTR)&iconResult) &&
-        iconResult) {
-        icon = (HICON)iconResult;
-    }
-    iconResult = 0;
-    if (!icon && SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 60,
-                                     (PDWORD_PTR)&iconResult) &&
-        iconResult) {
-        icon = (HICON)iconResult;
-    }
-    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
-    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
-    if (!icon && !window.process.empty()) {
-        // Fall back to the executable icon.
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (process) {
-            wchar_t exe[MAX_PATH * 2]{};
-            DWORD size = (DWORD)_countof(exe);
-            if (QueryFullProcessImageNameW(process, 0, exe, &size)) {
-                HICON large = nullptr;
-                if (ExtractIconExW(exe, 0, &large, nullptr, 1) > 0 && large) {
-                    window.icon = IconToBitmap(large);
-                    DestroyIcon(large);
-                }
-            }
-            CloseHandle(process);
-        }
-    } else {
-        window.icon = IconToBitmap(icon);
-    }
-
+    window.icon = IconForWindow(hwnd, pid);
     ctx->windows.push_back(std::move(window));
     return TRUE;
 }
@@ -165,6 +225,12 @@ std::vector<MonitorEntry> EnumerateMonitors() {
         return a.rect.top < b.rect.top;
     });
     return monitors;
+}
+
+void ClearWindowCaches() {
+    WindowCache& cache = Cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.icons.clear();
 }
 
 } // namespace ec

@@ -49,7 +49,11 @@ powershell -ExecutionPolicy Bypass -File tools\make-icon.ps1
 bin\EasyCapture.exe --preview docs\screenshot.png --preview-theme light --preview-lang vi --preview-demo
 bin\EasyCapture.exe --preview docs\screenshot-en.png --preview-theme light --preview-lang en --preview-demo
 bin\EasyCapture.exe --preview docs\screenshot-dark.png --preview-theme dark --preview-lang vi --preview-demo
+bin\EasyCapture.exe --preview docs\scene.png --preview-theme light --preview-lang vi --preview-tab scene --preview-demo
+bin\EasyCapture.exe --preview docs\scene-en.png --preview-theme light --preview-lang en --preview-tab scene --preview-demo
+bin\EasyCapture.exe --preview docs\scene-dark.png --preview-theme dark --preview-lang vi --preview-tab scene --preview-demo
 bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-lang vi --preview-tab settings
+bin\EasyCapture.exe --preview docs\settings-en.png --preview-theme light --preview-lang en --preview-tab settings
 bin\EasyCapture.exe --preview docs\settings-dark.png --preview-theme dark --preview-lang vi --preview-tab settings
 bin\EasyCapture.exe --preview-hud docs\hud.png --preview-lang vi
 bin\EasyCapture.exe --preview-hud docs\hud-paused.png --preview-lang vi --preview-hud-paused

@@ -14,24 +14,24 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows11&logoColor=white">
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white">
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue">
-  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-7C3AED">
+  <img alt="Version 1.4.0" src="https://img.shields.io/badge/version-1.4.0-7C3AED">
 </p>
 
 <p align="center">
-  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="620" alt="EasyCapture — Record tab"></a>
+  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="520" alt="EasyCapture main window"></a>
 </p>
 
 <p align="center"><a href="#english">English</a> · <a href="#tiếng-việt">Tiếng Việt</a></p>
 
-| Record / Quay — light | Scene / Cảnh — light |
+| Main window / Cửa sổ chính — light | Scene editor / Sửa cảnh — light |
 | --- | --- |
-| ![Record, light](docs/screenshot.png) | ![Scene, light](docs/scene.png) |
+| ![Main, light](docs/screenshot.png) | ![Scene, light](docs/scene.png) |
 
-| Record / Quay — dark | Settings / Cài đặt — light |
+| Main window / Cửa sổ chính — dark | Settings / Cài đặt — light |
 | --- | --- |
-| ![Record, dark](docs/screenshot-dark.png) | ![Settings, light](docs/settings.png) |
+| ![Main, dark](docs/screenshot-dark.png) | ![Settings, light](docs/settings.png) |
 
-| Scene / Cảnh — dark | Settings / Cài đặt — dark |
+| Scene editor / Sửa cảnh — dark | Settings / Cài đặt — dark |
 | --- | --- |
 | ![Scene, dark](docs/scene-dark.png) | ![Settings, dark](docs/settings-dark.png) |
 
@@ -54,8 +54,8 @@
 - **Pause / resume**: paused time is removed from video, audio and timer.
 - **HUD**: small always-on-top bar with timer and controls. Excluded from capture (`WDA_EXCLUDEFROMCAPTURE`), so it never appears in the video.
 - **Tray**: closing the window hides it in the notification area, so an accidental close cannot end a recording; quit from the tray menu.
-- **Interface**: three tabs (Record / Scene / Settings), System / Light / Dark theme, Vietnamese / English, DPI-aware, smooth animations, keyboard navigation.
-- **Hotkeys**: `F9` start/stop, `F8` pause/resume (global).
+- **Interface**: one compact window — pick a source, pick the audio, press record. Everything else (theme, language, FPS, quality, save folder, tray behaviour, the scene editor) sits behind a single gear. System / Light / Dark, Vietnamese / English, DPI-aware, keyboard navigation.
+- **Hotkeys**: `F9` start/stop, `F8` pause/resume, `Ctrl+Alt+E` show the window (global).
 - **Recording**: 30 / 60 FPS, Standard / High quality, adaptive bitrate.
 - **Private by design**: no account, no ads, no telemetry.
 
@@ -65,23 +65,24 @@ Grab `EasyCapture.exe` from [**Releases**](https://github.com/GnasValluk/EasyCap
 
 ### Usage
 
-1. Open **Record** and pick **All screens**, **App window** or **Custom scene** (refresh the list if needed).
-2. Choose the audio source.
+1. Click the **source card** and pick a display, an app window or the custom scene (scroll the list or press **Refresh** to update it).
+2. Choose the audio source from the four options under it.
 3. Click **Start recording** or press `F9`.
-4. Pause/resume from the HUD or `F8`; stop from the HUD or `F9`.
-5. Saved as `EasyCapture_YYYYMMDD_HHMMSS.mp4`; **Open folder** reveals the file.
+4. Pause/resume from the window, the HUD or `F8`; stop from the window, the HUD or `F9`.
+5. Saved as `EasyCapture_YYYYMMDD_HHMMSS.mp4`; the footer link reveals the file.
 
-To build a scene, open the **Scene** tab: choose a background, then **Add window** to layer an app on top, drag it into place and tweak opacity, chroma key and audio. Start recording from that tab (or `F9`).
+To build a scene, open the source list and pick **Custom scene** (or the gear → **Edit scene**): choose a background, then **Add window** to layer an app on top, drag it into place and tweak opacity, chroma key and audio. Press the back arrow and record as usual — a scene source always records the composition.
 
 | Key | Action |
 | --- | --- |
 | `F9` | Start / stop (global) |
 | `F8` | Pause / resume (global) |
+| `Ctrl+Alt+E` | Show EasyCapture (global) |
 | `Tab` / `Shift+Tab`, arrows, `Space` | Navigate and change controls |
 
 ### Settings & files
 
-Settings: theme, language, audio, FPS, quality, save folder, minimize on start, close to tray.
+Settings (the gear): theme, language, FPS, quality, save folder, minimize on start, close to tray; the same panel opens the scene editor and the log.
 Default folder: `%USERPROFILE%\Videos\EasyCapture` (falls back to `%USERPROFILE%\EasyCapture`, then `%LOCALAPPDATA%\EasyCapture\Videos`).
 Config: `%LOCALAPPDATA%\EasyCapture\settings.ini` · Log: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log`. The last scene (background and layers) is restored on the next launch.
 
@@ -143,8 +144,8 @@ Support and guidelines: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECU
 - **Tạm dừng / tiếp tục**: thời gian tạm dừng bị loại khỏi video, âm thanh và đồng hồ.
 - **HUD**: thanh nổi nhỏ gọn có đồng hồ và nút điều khiển, bị loại khỏi mọi API chụp màn hình (`WDA_EXCLUDEFROMCAPTURE`) nên không lọt vào video.
 - **Khay hệ thống**: đóng cửa sổ chỉ ẩn xuống khay, nên lỡ tay đóng cũng không làm mất bản quay; thoát hẳn từ menu khay.
-- **Giao diện**: ba tab (Quay / Cảnh / Cài đặt), chủ đề Hệ thống / Sáng / Tối, Tiếng Việt / English, hỗ trợ DPI, chuyển động mượt, điều hướng bàn phím.
-- **Phím tắt**: `F9` quay/dừng, `F8` tạm dừng/tiếp tục (toàn cục).
+- **Giao diện**: một cửa sổ gọn — chọn nguồn, chọn âm thanh, bấm quay. Mọi thứ khác (chủ đề, ngôn ngữ, FPS, chất lượng, thư mục lưu, hành vi khay, trình sửa cảnh) nằm sau một nút cài đặt duy nhất. Chủ đề Hệ thống / Sáng / Tối, Tiếng Việt / English, hỗ trợ DPI, điều hướng bàn phím.
+- **Phím tắt**: `F9` quay/dừng, `F8` tạm dừng/tiếp tục, `Ctrl+Alt+E` mở cửa sổ (toàn cục).
 - **Ghi hình**: 30 / 60 FPS, chất lượng Chuẩn / Cao, bitrate tự động.
 - **Riêng tư**: không tài khoản, không quảng cáo, không telemetry.
 
@@ -154,23 +155,24 @@ Tải `EasyCapture.exe` tại [**Releases**](https://github.com/GnasValluk/EasyC
 
 ### Cách dùng
 
-1. Mở tab **Quay**, chọn **Toàn bộ màn hình**, **Cửa sổ ứng dụng** hoặc **Cảnh tự chọn** (bấm **Làm mới** nếu cần).
-2. Chọn nguồn âm thanh.
+1. Bấm vào **thẻ nguồn** rồi chọn màn hình, cửa sổ ứng dụng hoặc cảnh tự chọn (cuộn danh sách hoặc bấm **Làm mới** để cập nhật).
+2. Chọn nguồn âm thanh trong bốn lựa chọn bên dưới.
 3. Bấm **Bắt đầu quay** hoặc nhấn `F9`.
-4. Tạm dừng/tiếp tục bằng HUD hoặc `F8`; dừng bằng HUD hoặc `F9`.
-5. Video lưu thành `EasyCapture_YYYYMMDD_HHMMSS.mp4`; nút **Mở thư mục** mở nhanh tệp vừa quay.
+4. Tạm dừng/tiếp tục bằng cửa sổ, HUD hoặc `F8`; dừng bằng cửa sổ, HUD hoặc `F9`.
+5. Video lưu thành `EasyCapture_YYYYMMDD_HHMMSS.mp4`; liên kết ở chân cửa sổ mở nhanh tệp vừa quay.
 
-Để dựng cảnh, mở tab **Cảnh**: chọn nền, bấm **Thêm cửa sổ** để đưa ứng dụng khác lên trên, kéo vào vị trí rồi chỉnh độ mờ, tách màu và âm thanh. Bấm quay ngay tại tab đó (hoặc `F9`).
+Để dựng cảnh, mở danh sách nguồn và chọn **Cảnh tự chọn** (hoặc nút cài đặt → **Sửa cảnh**): chọn nền, bấm **Thêm cửa sổ** để đưa ứng dụng khác lên trên, kéo vào vị trí rồi chỉnh độ mờ, tách màu và âm thanh. Bấm mũi tên quay lại và quay như bình thường — nguồn cảnh luôn quay đúng phần đã dựng.
 
 | Phím | Tác dụng |
 | --- | --- |
 | `F9` | Bắt đầu / dừng (toàn cục) |
 | `F8` | Tạm dừng / tiếp tục (toàn cục) |
+| `Ctrl+Alt+E` | Mở EasyCapture (toàn cục) |
 | `Tab` / `Shift+Tab`, mũi tên, `Space` | Di chuyển và đổi điều khiển |
 
 ### Cài đặt & tệp
 
-Cài đặt: chủ đề, ngôn ngữ, âm thanh, FPS, chất lượng, thư mục lưu, thu nhỏ khi bắt đầu quay, đóng cửa sổ thì ẩn xuống khay.
+Cài đặt (nút bánh răng): chủ đề, ngôn ngữ, FPS, chất lượng, thư mục lưu, thu nhỏ khi bắt đầu quay, đóng cửa sổ thì ẩn xuống khay; cũng tại đây mở trình sửa cảnh và tệp log.
 Thư mục mặc định: `%USERPROFILE%\Videos\EasyCapture` (tự chuyển sang `%USERPROFILE%\EasyCapture`, rồi `%LOCALAPPDATA%\EasyCapture\Videos` nếu bị chặn).
 Cấu hình: `%LOCALAPPDATA%\EasyCapture\settings.ini` · Log: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log`. Cảnh gần nhất (nền và các lớp) được khôi phục ở lần mở sau.
 

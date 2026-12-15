@@ -10,8 +10,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.2.x | ✅ |
-| < 1.2 | ❌ |
+| 1.4.x | ✅ |
+| < 1.4 | ❌ |
 
 Security fixes land in the latest release only.
 
@@ -35,8 +35,8 @@ Out of scope: video quality, audio sync, and third-party screen-protection/DRM b
 
 | Phiên bản | Được hỗ trợ |
 | --- | --- |
-| 1.2.x | ✅ |
-| < 1.2 | ❌ |
+| 1.4.x | ✅ |
+| < 1.4 | ❌ |
 
 Chỉ bản phát hành mới nhất nhận bản sửa bảo mật.
 

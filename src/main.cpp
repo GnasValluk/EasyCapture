@@ -9,6 +9,7 @@
 #include <mfapi.h>
 #include <objidl.h>
 #include <shellapi.h>
+#include <timeapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -23,19 +24,23 @@ namespace {
 const wchar_t* kClassName = L"EasyCaptureMainWindow";
 const wchar_t* kHudClassName = L"EasyCaptureHudWindow";
 const wchar_t* kWindowTitle = L"EasyCapture";
-const wchar_t* kVersion = L"1.3.0";
+const wchar_t* kVersion = L"1.4.0";
 
 constexpr int kHotkeyToggle = 1;
 constexpr int kHotkeyPause = 2;
+constexpr int kHotkeyShow = 3;
 constexpr UINT_PTR kTimerRecording = 1;
 constexpr UINT_PTR kTimerRefresh = 2;
 constexpr UINT_PTR kTimerBlink = 3;
 constexpr UINT_PTR kTimerAnim = 4;
+constexpr UINT_PTR kTimerSave = 5;
 constexpr UINT WM_EC_START_DONE = WM_APP + 13;
 constexpr UINT WM_EC_STOP_DONE = WM_APP + 14;
 constexpr UINT WM_EC_PREVIEW_FRAME = WM_APP + 15;
 constexpr UINT WM_EC_TRAY = WM_APP + 16;
 constexpr UINT WM_EC_PREVIEW_STATE = WM_APP + 17;
+constexpr UINT WM_EC_SOURCES_READY = WM_APP + 18;
+constexpr UINT WM_EC_SETTINGS_SAVED = WM_APP + 19;
 
 constexpr UINT kTrayId = 1;
 constexpr UINT kTrayShow = 1001;
@@ -45,39 +50,41 @@ constexpr UINT kTrayFolder = 1004;
 constexpr UINT kTraySettings = 1005;
 constexpr UINT kTrayExit = 1006;
 
-// Layout metrics in logical pixels (@96 dpi); scaled through App::S().
-constexpr int kLogicalWidth = 640;
-constexpr int kLogicalHeight = 760;
-constexpr int kMinClientWidth = 560;
-constexpr int kMinClientHeight = 680;
+// Compact launcher layout, logical pixels at 96 dpi. The home window only
+// carries the three things a recording needs: a source, an audio choice and
+// the record button. Everything else lives behind the gear.
+constexpr int kLogicalWidth = 520;
+constexpr int kLogicalHeight = 460;
+constexpr int kMinClientWidth = 460;
+constexpr int kMinClientHeight = 440;
 
-constexpr int kMargin = 22;
-constexpr int kRowHeight = 48;
-constexpr int kControlHeight = 32;
-constexpr int kButtonHeight = 42;
+// The scene editor is the one view that needs room. It keeps the same window,
+// just a larger client area while it is open.
+constexpr int kSceneLogicalWidth = 880;
+constexpr int kSceneLogicalHeight = 600;
+constexpr int kSceneMinClientWidth = 720;
+constexpr int kSceneMinClientHeight = 500;
+
+constexpr int kMargin = 20;
 constexpr int kRadiusCard = 8;
-constexpr int kRadiusControl = 5;
-constexpr int kRadiusButton = 5;
+constexpr int kRadiusControl = 4;
+constexpr int kRowHeight = 40;
 
 // Recording HUD: a small floating control bar, excluded from capture.
-constexpr int kHudWidth = 300;
+constexpr int kHudWidth = 292;
 constexpr int kHudHeight = 52;
-constexpr int kHudShadow = 12;
+constexpr int kHudShadow = 18;
 
-// Segmented control animation slots.
 enum SegSlot {
-    SegSource = 0,
-    SegAudio = 1,
-    SegTheme = 2,
-    SegLang = 3,
-    SegFps = 4,
-    SegQuality = 5,
-    SegSettingsAudio = 6,
-    SegSwitchMinimize = 7,
-    SegSwitchTray = 8,
-    SegSceneKey = 9,
-    SegSceneAudio = 10,
-    SegCount = 11,
+    SegAudio = 0,
+    SegTheme = 1,
+    SegLang = 2,
+    SegFps = 3,
+    SegQuality = 4,
+    SegSwitchMinimize = 5,
+    SegSwitchTray = 6,
+    SegSceneKey = 7,
+    SegCount = 8,
 };
 
 // Segoe Fluent Icons / Segoe MDL2 Assets glyphs.
@@ -87,15 +94,20 @@ constexpr wchar_t kGlyphMonitor[] = L"\uE7F4";
 constexpr wchar_t kGlyphPlay[] = L"\uE768";
 constexpr wchar_t kGlyphPause[] = L"\uE769";
 constexpr wchar_t kGlyphStop[] = L"\uE71A";
-constexpr wchar_t kGlyphCheck[] = L"\uE73E";
-constexpr wchar_t kGlyphDocument[] = L"\uE8A5";
 constexpr wchar_t kGlyphAdd[] = L"\uE710";
 constexpr wchar_t kGlyphDelete[] = L"\uE74D";
 constexpr wchar_t kGlyphLayers[] = L"\uE81E";
-constexpr wchar_t kGlyphEdit[] = L"\uE70F";
 constexpr wchar_t kGlyphWindow[] = L"\uE737";
 constexpr wchar_t kGlyphVolume[] = L"\uE767";
 constexpr wchar_t kGlyphMute[] = L"\uE74F";
+constexpr wchar_t kGlyphClose[] = L"\uE711";
+constexpr wchar_t kGlyphSettings[] = L"\uE713";
+constexpr wchar_t kGlyphChevron[] = L"\uE76C";
+constexpr wchar_t kGlyphBack[] = L"\uE72B";
+constexpr wchar_t kGlyphInfo[] = L"\uE946";
+constexpr wchar_t kGlyphUp[] = L"\uE74A";
+constexpr wchar_t kGlyphDown[] = L"\uE74B";
+constexpr wchar_t kGlyphCheck[] = L"\uE73E";
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -165,6 +177,8 @@ struct Theme {
     Color dangerHover;
     Color success;
     Color warning;
+    Color shadow;
+    Color scrim;
 };
 
 Color Rgb(BYTE r, BYTE g, BYTE b) { return Color(255, r, g, b); }
@@ -195,7 +209,43 @@ float EaseOutCubic(float t) {
     return 1.0f - inv * inv * inv;
 }
 
-// Smoothly interpolates a whole palette so theme changes do not flash.
+float EaseOutQuint(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv * inv * inv;
+}
+
+float EaseInOutCubic(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t < 0.5f ? 4.0f * t * t * t : 1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) / 2.0f;
+}
+
+// Critically-damped-ish spring used for hover and panel motion.
+struct Spring {
+    float value = 0.0f;
+    float target = 0.0f;
+    float velocity = 0.0f;
+
+    void Reset(float v) {
+        value = v;
+        target = v;
+        velocity = 0.0f;
+    }
+    void Step(float dt, float stiffness = 420.0f, float damping = 34.0f) {
+        float force = (target - value) * stiffness - velocity * damping;
+        velocity += force * dt;
+        value += velocity * dt;
+        if (std::fabs(target - value) < 0.0006f && std::fabs(velocity) < 0.01f) {
+            value = target;
+            velocity = 0.0f;
+        }
+    }
+    bool Active() const {
+        return std::fabs(target - value) > 0.0008f || std::fabs(velocity) > 0.01f;
+    }
+};
+
+// Smoothly interpolates the whole palette so theme changes do not flash.
 Theme LerpTheme(const Theme& a, const Theme& b, float t) {
     Theme r = a;
     r.dark = t > 0.5f ? b.dark : a.dark;
@@ -227,6 +277,8 @@ Theme LerpTheme(const Theme& a, const Theme& b, float t) {
     r.dangerHover = LerpColor(a.dangerHover, b.dangerHover, t);
     r.success = LerpColor(a.success, b.success, t);
     r.warning = LerpColor(a.warning, b.warning, t);
+    r.shadow = LerpColor(a.shadow, b.shadow, t);
+    r.scrim = LerpColor(a.scrim, b.scrim, t);
     return r;
 }
 
@@ -258,62 +310,68 @@ Theme MakeTheme(bool dark, Color accent) {
     Theme t;
     t.dark = dark;
     if (dark) {
-        if (Luminance(accent) < 0.42f) accent = Mix(accent, Rgb(255, 255, 255), 0.45f);
+        if (Luminance(accent) < 0.40f) accent = Mix(accent, Rgb(255, 255, 255), 0.40f);
     } else {
-        if (Luminance(accent) > 0.70f) accent = Mix(accent, Rgb(0, 0, 0), 0.30f);
+        if (Luminance(accent) > 0.62f) accent = Mix(accent, Rgb(0, 0, 0), 0.34f);
     }
     t.accent = accent;
-    t.onAccent = Luminance(accent) > 0.45f ? Rgb(16, 16, 16) : Rgb(255, 255, 255);
-    t.accentHover = Mix(accent, Rgb(255, 255, 255), dark ? 0.10f : 0.12f);
-    t.accentPressed = Mix(accent, Rgb(0, 0, 0), 0.12f);
-    t.accentSubtle = WithAlpha(accent, dark ? 46 : 24);
-    t.accentBorder = WithAlpha(accent, dark ? 120 : 74);
+    t.onAccent = Luminance(accent) > 0.55f ? Rgb(16, 16, 16) : Rgb(255, 255, 255);
+    t.accentHover = dark ? Mix(accent, Rgb(255, 255, 255), 0.10f)
+                         : Mix(accent, Rgb(0, 0, 0), 0.06f);
+    t.accentPressed = dark ? Mix(accent, Rgb(0, 0, 0), 0.16f)
+                           : Mix(accent, Rgb(0, 0, 0), 0.14f);
+    t.accentSubtle = WithAlpha(accent, dark ? 30 : 16);
+    t.accentBorder = WithAlpha(accent, dark ? 120 : 70);
 
     if (dark) {
         t.windowBg = Rgb(32, 32, 32);
-        t.cardBg = Rgb(41, 41, 41);
-        t.cardStroke = Color(24, 255, 255, 255);
-        t.divider = Color(22, 255, 255, 255);
-        t.hover = Color(18, 255, 255, 255);
-        t.pressed = Color(26, 255, 255, 255);
+        t.cardBg = Rgb(43, 43, 43);
+        t.cardStroke = Rgb(58, 58, 58);
+        t.divider = Rgb(58, 58, 58);
+        t.hover = Color(20, 255, 255, 255);
+        t.pressed = Color(34, 255, 255, 255);
         t.textPrimary = Rgb(255, 255, 255);
-        t.textSecondary = Rgb(179, 179, 179);
-        t.textTertiary = Rgb(143, 143, 143);
-        t.textDisabled = Rgb(105, 105, 105);
-        t.controlBg = Rgb(45, 45, 45);
-        t.controlBgHover = Rgb(52, 52, 52);
-        t.controlStroke = Color(30, 255, 255, 255);
-        t.controlStrokeHover = Color(70, 255, 255, 255);
-        t.segmentBg = Rgb(24, 24, 24);
-        t.segmentSelected = Rgb(62, 62, 62);
-        t.segmentSelectedStroke = Color(30, 255, 255, 255);
-        t.focus = Rgb(255, 255, 255);
+        t.textSecondary = Rgb(205, 205, 205);
+        t.textTertiary = Rgb(154, 154, 154);
+        t.textDisabled = Rgb(110, 110, 110);
+        t.controlBg = Rgb(49, 49, 49);
+        t.controlBgHover = Rgb(58, 58, 58);
+        t.controlStroke = Rgb(66, 66, 66);
+        t.controlStrokeHover = Rgb(92, 92, 92);
+        t.segmentBg = Rgb(38, 38, 38);
+        t.segmentSelected = Rgb(58, 58, 58);
+        t.segmentSelectedStroke = Rgb(80, 80, 80);
+        t.focus = accent;
         t.success = Rgb(108, 203, 95);
-        t.warning = Rgb(252, 225, 0);
+        t.warning = Rgb(240, 180, 41);
+        t.shadow = Color(32, 0, 0, 0);
+        t.scrim = Color(120, 0, 0, 0);
     } else {
         t.windowBg = Rgb(243, 243, 243);
         t.cardBg = Rgb(255, 255, 255);
-        t.cardStroke = Color(20, 0, 0, 0);
-        t.divider = Color(18, 0, 0, 0);
+        t.cardStroke = Rgb(229, 229, 229);
+        t.divider = Rgb(232, 232, 232);
         t.hover = Color(14, 0, 0, 0);
         t.pressed = Color(24, 0, 0, 0);
         t.textPrimary = Rgb(26, 26, 26);
-        t.textSecondary = Rgb(94, 94, 94);
-        t.textTertiary = Rgb(135, 135, 135);
-        t.textDisabled = Rgb(178, 178, 178);
-        t.controlBg = Rgb(255, 255, 255);
-        t.controlBgHover = Rgb(246, 246, 246);
-        t.controlStroke = Color(28, 0, 0, 0);
-        t.controlStrokeHover = Color(70, 0, 0, 0);
+        t.textSecondary = Rgb(93, 93, 93);
+        t.textTertiary = Rgb(138, 138, 138);
+        t.textDisabled = Rgb(184, 184, 184);
+        t.controlBg = Rgb(251, 251, 251);
+        t.controlBgHover = Rgb(245, 245, 245);
+        t.controlStroke = Rgb(222, 222, 222);
+        t.controlStrokeHover = Rgb(196, 196, 196);
         t.segmentBg = Rgb(237, 237, 237);
         t.segmentSelected = Rgb(255, 255, 255);
-        t.segmentSelectedStroke = Color(26, 0, 0, 0);
-        t.focus = Rgb(26, 26, 26);
-        t.success = Rgb(16, 124, 16);
+        t.segmentSelectedStroke = Rgb(214, 214, 214);
+        t.focus = accent;
+        t.success = Rgb(15, 123, 15);
         t.warning = Rgb(157, 93, 0);
+        t.shadow = Color(20, 0, 0, 0);
+        t.scrim = Color(84, 0, 0, 0);
     }
-    t.danger = Rgb(196, 43, 28);
-    t.dangerHover = Rgb(209, 58, 43);
+    t.danger = dark ? Rgb(232, 90, 98) : Rgb(196, 43, 52);
+    t.dangerHover = dark ? Rgb(244, 110, 118) : Rgb(214, 58, 68);
     return t;
 }
 
@@ -343,6 +401,7 @@ RectF Inset(const RectF& rc, REAL dx, REAL dy) {
 }
 
 void FillRound(Graphics& g, const RECT& rc, int radius, const Color& fill) {
+    if (fill.GetA() == 0 || rc.right <= rc.left || rc.bottom <= rc.top) return;
     GraphicsPath path;
     AddRoundRect(path, ToRectF(rc), (REAL)radius);
     SolidBrush brush(fill);
@@ -357,6 +416,7 @@ void FillRound(Graphics& g, const RectF& rc, float radius, const Color& fill) {
 }
 
 void StrokeRound(Graphics& g, const RECT& rc, int radius, const Color& stroke, int width) {
+    if (stroke.GetA() == 0 || rc.right <= rc.left || rc.bottom <= rc.top) return;
     GraphicsPath path;
     AddRoundRect(path, Inset(ToRectF(rc), (REAL)width / 2.0f, (REAL)width / 2.0f), (REAL)radius);
     Pen pen(stroke, (REAL)width);
@@ -389,6 +449,38 @@ void DrawLabel(Graphics& g, const wchar_t* text, const Font* font, const Color& 
     if (text) DrawLabel(g, std::wstring(text), font, color, rc, align, trim, wrap);
 }
 
+// The painters own their fonts in unique_ptr members, so let them pass those
+// straight through instead of writing .get() at every call site.
+void DrawLabel(Graphics& g, const std::wstring& text, const std::unique_ptr<Font>& font,
+               const Color& color, const RECT& rc, StringAlignment align = StringAlignmentNear,
+               StringTrimming trim = StringTrimmingEllipsisCharacter, bool wrap = false) {
+    DrawLabel(g, text, font.get(), color, rc, align, trim, wrap);
+}
+
+void DrawLabel(Graphics& g, const wchar_t* text, const std::unique_ptr<Font>& font,
+               const Color& color, const RECT& rc, StringAlignment align = StringAlignmentNear,
+               StringTrimming trim = StringTrimmingEllipsisCharacter, bool wrap = false) {
+    DrawLabel(g, text, font.get(), color, rc, align, trim, wrap);
+}
+
+// Small glyphs are drawn as text in Segoe Fluent Icons, centred in a box. They
+// stay perfectly crisp because GDI+ renders them with grid fitting.
+void DrawGlyph(Graphics& g, const wchar_t* glyph, const Font* font, const Color& color,
+               const RECT& rc) {
+    if (!glyph || !*glyph || !font) return;
+    SolidBrush brush(color);
+    StringFormat format;
+    format.SetAlignment(StringAlignmentCenter);
+    format.SetLineAlignment(StringAlignmentCenter);
+    format.SetFormatFlags(StringFormatFlagsNoWrap);
+    g.DrawString(glyph, -1, font, ToRectF(rc), &format, &brush);
+}
+
+void DrawGlyph(Graphics& g, const wchar_t* glyph, const std::unique_ptr<Font>& font,
+               const Color& color, const RECT& rc) {
+    DrawGlyph(g, glyph, font.get(), color, rc);
+}
+
 RectF TextBounds(Graphics& g, const std::wstring& text, const Font* font) {
     RectF bounds;
     if (!font || text.empty()) return bounds;
@@ -399,10 +491,20 @@ RectF TextBounds(Graphics& g, const std::wstring& text, const Font* font) {
     return bounds;
 }
 
-void FillRoundRectStroke(Graphics& g, const RECT& rc, int radius, const Color& fill,
-                         const Color& stroke, int width) {
-    FillRound(g, rc, radius, fill);
-    StrokeRound(g, rc, radius, stroke, width);
+RectF TextBounds(Graphics& g, const std::wstring& text, const std::unique_ptr<Font>& font) {
+    return TextBounds(g, text, font.get());
+}
+
+void FillCircle(Graphics& g, int cx, int cy, int r, const Color& color) {
+    if (r <= 0) return;
+    SolidBrush brush(color);
+    g.FillEllipse(&brush, cx - r, cy - r, r * 2, r * 2);
+}
+
+void StrokeCircle(Graphics& g, int cx, int cy, int r, const Color& color, int width) {
+    if (r <= 0) return;
+    Pen pen(color, (REAL)width);
+    g.DrawEllipse(&pen, cx - r, cy - r, r * 2, r * 2);
 }
 
 std::wstring PickFolder(HWND owner, const std::wstring& initial, const wchar_t* title) {
@@ -458,7 +560,8 @@ std::wstring PickFolder(HWND owner, const std::wstring& initial, const wchar_t* 
 
 bool IsDirectoryWritable(const std::wstring& path) { return DirectoryWritable(path); }
 
-int GetEncoderClsid(const WCHAR* mime, CLSID* clsid) {    UINT count = 0, size = 0;
+int GetEncoderClsid(const WCHAR* mime, CLSID* clsid) {
+    UINT count = 0, size = 0;
     GetImageEncodersSize(&count, &size);
     if (size == 0) return -1;
     std::vector<BYTE> buffer(size);
@@ -473,28 +576,22 @@ int GetEncoderClsid(const WCHAR* mime, CLSID* clsid) {    UINT count = 0, size =
     return -1;
 }
 
-enum class Tab { Record, Scene, Settings };
+// Tab only survives as the --preview-tab selector for documentation shots.
+enum class Tab { Record, Scene, Settings, Menu };
 enum class ThemeMode { System, Light, Dark };
+enum class View { Home, Scene };
 
 enum class UiId {
     None,
-    TabRecord,
-    TabScene,
-    TabSettings,
-    SourceScreen,
-    SourceWindow,
-    SourceScene,
-    Refresh,
-    List,
-    AudioApp,
-    AudioSystem,
-    AudioBoth,
-    AudioNone,
-    SetThemeSystem,
-    SetThemeLight,
-    SetThemeDark,
-    SetLangVi,
-    SetLangEn,
+    SettingsButton,
+    SettingsPanel,
+    SettingsClose,
+    SettingsScrim,
+    ThemeSystem,
+    ThemeLight,
+    ThemeDark,
+    LangVi,
+    LangEn,
     Fps30,
     Fps60,
     QualityStandard,
@@ -502,21 +599,33 @@ enum class UiId {
     Folder,
     MinimizeToggle,
     TrayToggle,
-    OpenLog,
-    OpenFolder,
-    Start,
-    Done,
     SceneEdit,
-    SceneBgBox,
+    OpenLog,
+    SourceCard,
+    MenuRefresh,
+    MenuRow,
+    MenuSceneEdit,
+    MenuScrim,
+    AudioApp,
+    AudioSystem,
+    AudioBoth,
+    AudioNone,
+    Record,
+    Pause,
+    Stop,
+    LastFile,
+    Back,
+    SceneBg,
     SceneAdd,
-    SceneChip,
+    SceneClear,
+    SceneLayer,
     SceneCanvas,
     SceneOpacity,
     SceneKey,
-    SceneTolerance,
     SceneAudio,
+    SceneUp,
+    SceneDown,
     SceneRemove,
-    SceneClear,
 };
 
 struct Hit {
@@ -529,6 +638,13 @@ struct SegItem {
     UiId id;
 };
 
+struct SourceRow {
+    int kind = 0;  // 0 = display, 1 = window, 2 = custom scene
+    int index = -1;
+    std::wstring title;
+    std::wstring sub;
+};
+
 class App {
 public:
     App() = default;
@@ -537,7 +653,7 @@ public:
     HRESULT Create(HINSTANCE instance, int showCommand);
     int RunMessageLoop();
     bool SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab,
-                     bool demo);
+                     bool demo, bool recording = false);
     bool SaveHudPreview(const std::wstring& path, int forcedTheme, Lang forcedLang, bool paused);
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -569,65 +685,93 @@ private:
     LRESULT HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
     int S(int v) const { return MulDiv(v, (int)dpi_, 96); }
-    float SF(float v) const { return v * (float)dpi_ / 96.0f; }
+    // Fonts are sized in whole device pixels: a fractional em (14px at 125% is
+    // 17.5px) is one of the reasons GDI+ text looked soft and pixelly.
+    float SF(float v) const {
+        return (float)std::max(1, (int)std::lround((double)v * (double)dpi_ / 96.0));
+    }
     const Strings& L() const { return LocalizedStrings(lang_); }
 
     void ApplyInitialSize();
+    void ResizeForView(bool scene);
     void BuildFonts();
     void ReleaseFonts();
     void ApplyTheme(bool force);
     void ApplyDwmAttributes();
+
     void Layout();
-    void LayoutRecord();
+    void LayoutHome();
     void LayoutScene();
     void LayoutSettings();
-    void LayoutFooter();
+    void LayoutSourceMenu();
+
     void Paint(Graphics& g);
-    void PaintHeader(Graphics& g);
-    void PaintTabs(Graphics& g);
-    void PaintRecord(Graphics& g);
+    // True when a section of the UI intersects the region currently being
+    // repainted. Lets the painters skip work for untouched areas.
+    bool ClipHits(const RECT& rc) const;
+    RECT paintClip_{};
+    void PaintHome(Graphics& g);
     void PaintScene(Graphics& g);
+    void PaintSceneInspector(Graphics& g);
     void PaintSettings(Graphics& g);
+    void PaintSourceMenu(Graphics& g);
     void PaintFooter(Graphics& g);
-    void PaintPage(Graphics& g);
-    void PaintSceneCanvas(Graphics& g);
-    void DrawCard(Graphics& g, const RECT& rc);
+    void EnsureBackbuffer(HDC reference, int width, int height);
+
     void DrawFocusRing(Graphics& g, const RECT& rc, int radius);
     void DrawSegmented(Graphics& g, const RECT& container, const SegItem* items, int count,
                        int selected, bool enabled, int slot);
-    void DrawOptionRow(Graphics& g, const RECT& row, const std::wstring& label,
-                       const RECT& control, const std::wstring& hint = L"");
-    void DrawSwitch(Graphics& g, const RECT& rc, bool on, bool enabled, float hover, int slot);
-    void DrawPrimaryButton(Graphics& g, const RECT& rc, const std::wstring& text,
-                           const wchar_t* glyph, bool enabled, bool hovered, bool danger);
-    void DrawSecondaryButton(Graphics& g, const RECT& rc, const std::wstring& text,
-                            const wchar_t* glyph, bool enabled, bool hovered);
-    void DrawSlider(Graphics& g, const RECT& rc, float value, bool enabled, float hover);
-    void EnsureBackbuffer(HDC reference, int width, int height);
-    void EnsurePageBitmap(int width, int height);
+    void DrawSwitch(Graphics& g, const RECT& rc, bool on, bool enabled, int slot);
+    void DrawButton(Graphics& g, const RECT& rc, const std::wstring& text, const wchar_t* glyph,
+                    const Color& fill, const Color& stroke, const Color& textColor, bool enabled,
+                    bool hovered, bool pressed);
+    void DrawIconButton(Graphics& g, const RECT& rc, const wchar_t* glyph, bool enabled,
+                        bool hovered, bool active);
+    void DrawSlider(Graphics& g, const RECT& rc, float value, bool enabled);
+    void DrawSectionLabel(Graphics& g, const RECT& rc, const std::wstring& text);
+    void DrawMenuRow(Graphics& g, int row, const RECT& rc);
 
-    // Lightweight animation helpers: every control fades its hover state and
-    // segmented controls slide their selection pill.
+
     void StartAnimations();
+    void StopAnimations();
     void TickAnimations();
     bool AnimationsActive() const;
     float HoverT(UiId id) const;
     float SegPos(int slot, float target);
-    void PushSceneToRecorder();
+
+    void OnViewChanged();
+    void OpenSettings(bool open);
+    void OpenSourceMenu(bool open);
+    void BuildSourceMenu();
+    void ActivateMenuRow(int row);
+    void EnsureMenuRowVisible(int row);
+    int MenuVisibleRows() const;
 
     void LoadSettings();
     void SaveSettings();
+    void WriteSettings() const;
     void LoadScene();
-    void SaveScene() const;
+    void SaveScene();
+    void WriteScene() const;
+    void FlushPendingWrites();
     void RefreshSources(bool force);
-    bool RefreshWindowsOnly();
+    void RequestSourceScan(bool force);
+    void ScanWindowsAsync();
+    void RefreshMonitors();
+    void ApplyWindowList(std::vector<AppWindow>&& list);
+    void InvalidateOf(UiId id);
+    void InvalidateHoverChange(UiId previous, UiId next);
+    void TickInvalidateRegion();
     void EnsureSelection();
     void SetupDemoData();
-    void OnTabChanged();
     void ChooseFolder();
+    std::vector<AppWindow> SceneWindowChoices();
     void ChooseSceneBackground();
     void AddSceneLayer();
     void RemoveSelectedLayer();
+    void MoveSelectedLayer(int delta);
+    void PushSceneToRecorder();
+
     void ToggleRecording();
     void StartRecording();
     void StopRecording();
@@ -642,16 +786,14 @@ private:
     void MoveFocus(int direction);
     void HandleArrowKey(int vk);
     void Activate(UiId id);
-    void EnsureRowVisible(int index);
-    int VisibleRows() const;
-    int ItemCount() const;
+
     int AudioOptionCount() const;
     int AudioOptionMode(int index) const;
     SegItem AudioSegmentItem(int index) const;
     int AudioSelectedIndex() const;
-    int AudioDisplaySelected() const;
+    UiId AudioUiId(int mode) const;
+
     SIZE TargetSize() const;
-    std::wstring MakeOutputPath() const;
     std::wstring TargetName() const;
     std::wstring SceneBackgroundName() const;
     SIZE SceneAspectSize() const;
@@ -659,6 +801,7 @@ private:
     RECT LayerRectOnCanvas(const SceneLayer& layer) const;
     RECT LayerHandle(int index, int corner) const;
     void ApplyLayerDrag(POINT pt);
+    std::wstring MakeOutputPath() const;
     void OpenOutputFolder(bool selectFile) const;
     void OpenLog() const;
     void Cleanup();
@@ -671,16 +814,6 @@ private:
     void PositionHudDefault();
     bool HudHitTest(POINT pt, bool* pauseHit, bool* stopHit) const;
 
-    // Live scene preview inside the Scene tab.
-    void UpdatePreview(bool force);
-    void StopPreview();
-    void StartPreview();
-    void RestartPreview();
-    void PreviewLoop();
-    bool PreviewRunning() const { return previewRunning_; }
-
-    // Notification area icon: keeps the app (and a recording) alive when the
-    // window is closed by mistake.
     void CreateTray();
     void DestroyTray();
     void UpdateTrayTip();
@@ -689,6 +822,13 @@ private:
     void ShowFromTray();
     void ExitApplication();
 
+    void UpdatePreview(bool force);
+    void SyncPreviewScene();
+    void StopPreview();
+    void StartPreview();
+    void RestartPreview();
+    void PreviewLoop();
+
     HINSTANCE instance_ = nullptr;
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
@@ -696,9 +836,9 @@ private:
     FontFamily* family_ = nullptr;
     FontFamily* familySemi_ = nullptr;
     FontFamily* familyIcon_ = nullptr;
-    std::unique_ptr<Font> fontTitle_, fontSubtitle_, fontSection_, fontBody_, fontBodyStrong_,
-        fontSmall_, fontSmallStrong_, fontButton_, fontStatus_, fontIcon_, fontIconSmall_,
-        fontIconLarge_, fontTab_, fontHudTimer_, fontHudSmall_;
+    std::unique_ptr<Font> fontBrand_, fontTitle_, fontBody_, fontBodyStrong_, fontSmall_,
+        fontSmallStrong_, fontTiny_, fontCaption_, fontButton_, fontIcon_, fontIconSmall_,
+        fontIconLarge_, fontTimer_, fontHudTimer_, fontHudSmall_;
     bool semiIsFamily_ = false;
     std::unique_ptr<Bitmap> appIcon_;
 
@@ -709,36 +849,48 @@ private:
     int memHeight_ = 0;
 
     Theme theme_{};
-    Tab tab_ = Tab::Record;
+    View view_ = View::Home;
     ThemeMode themeMode_ = ThemeMode::System;
     Lang lang_ = Lang::Vi;
 
-    RECT rcHeaderIcon_{}, rcHeaderTitle_{}, rcHeaderSub_{}, rcStatusPill_{}, rcDividerTop_{},
-        rcTabBar_{}, rcTabRecord_{}, rcTabScene_{}, rcTabSettings_{}, rcSourceSeg_{}, rcRefresh_{},
-        rcListHeader_{}, rcList_{}, rcAudioRow_{}, rcAudioSeg_{}, rcStatus_{},
-        rcDividerBottom_{}, rcOpenFolder_{}, rcStart_;
+    // Home.
+    RECT rcGear_{}, rcSource_{}, rcSourceTile_{}, rcAudioLabel_{}, rcAudioRow_{},
+        rcAudio_[4]{}, rcTimer_{}, rcRecord_{}, rcPause_{}, rcStop_{}, rcHint_{}, rcFooter_{},
+        rcFooterLink_{};
 
-    RECT rcSetThemeRow_{}, rcSetLangRow_{}, rcSetAudioRow_{}, rcSetFpsRow_{}, rcSetQualityRow_{},
-        rcSetFolderRow_{}, rcSetMinimizeRow_{}, rcSetLogRow_{}, rcThemeSeg_{}, rcLangSeg_{},
-        rcSetAudioSeg_{}, rcSetFpsSeg_{}, rcSetQualitySeg_{}, rcSetFolderBox_{}, rcSetFolderBtn_{},
-        rcSetToggle_{}, rcSetLogBtn_{}, rcDone_;
+    // Source flyout.
+    RECT rcMenu_{}, rcMenuHeader_{}, rcMenuList_{}, rcMenuRefresh_{}, rcMenuEdit_{};
+    bool sourceMenuOpen_ = false;
+    int menuScroll_ = 0;
+    int menuFocus_ = -1;
+    std::vector<SourceRow> menuRows_;
 
-    int contentX_ = 0;
-    int contentRight_ = 0;
+    // Settings flyout.
+    RECT rcSetPanel_{}, rcSetClose_{}, rcSetTheme_{}, rcSetLang_{}, rcSetFps_,
+        rcSetQuality_{}, rcSetFolder_{}, rcSetMin_{}, rcSetTray_{}, rcSetScene_{}, rcSetLog_{},
+        rcSetVersion_{}, rcSetDiv_[3]{};
+    bool settingsOpen_ = false;
+
+    // Scene editor (member names kept in sync with the scene helpers).
+    RECT rcBack_{}, rcSceneTitle_{}, rcSceneBgBtn_{}, rcSceneAdd_{}, rcSceneClear_{},
+        rcSceneCanvasCard_{}, rcSceneCanvas_{}, sceneView_{}, rcInspector_{}, rcLayerLabel_{},
+        rcLayerList_{}, rcSceneOpacity_{}, rcSceneOpacityLabel_{}, rcSceneKeyLabel_{},
+        rcSceneKey_, rcSceneAudio_, rcLayerUp_, rcLayerDown_, rcSceneRemove_, rcSceneHint_{},
+        rcSceneEmpty_{};
 
     bool screenMode_ = false;
     bool sceneMode_ = false;
     HWND selectedWindow_ = nullptr;
     int selectedMonitor_ = 0;
-    int audioMode_ = 0;  // 0 = app, 1 = system, 2 = none
+    int audioMode_ = 1;  // 0 = app, 1 = system, 2 = none, 3 = both
     int fps_ = 60;
     bool highQuality_ = true;
     bool minimizeOnStart_ = true;
+    bool closeToTray_ = true;
     std::wstring folder_;
 
     std::vector<AppWindow> windows_;
     std::vector<MonitorEntry> monitors_;
-    int listScroll_ = 0;
 
     Recorder recorder_;
     std::thread startThread_;
@@ -770,20 +922,33 @@ private:
 
     Hit hover_{};
     UiId focused_ = UiId::None;
+    // Windows only paints focus rings for keyboard users.
+    bool focusVisible_ = false;
+    UiId pressed_ = UiId::None;
+    bool mouseDown_ = false;
     bool mouseTracked_ = false;
+    POINT mousePt_{};
 
     std::wstring settingsPath_;
     bool settingsLoaded_ = false;
     bool settingsDirty_ = false;
+    bool sceneDirty_ = false;
+    bool saveTimerRunning_ = false;
 
-    // Custom scene -----------------------------------------------------
+    // Window enumeration runs on a worker thread: it opens processes, queries
+    // window icons and pokes foreign windows, none of which may block input.
+    std::thread scanThread_;
+    std::mutex scanMutex_;
+    std::vector<AppWindow> scanWindows_;
+    std::atomic<bool> scanBusy_{false};
+    std::atomic<bool> scanAgain_{false};
+    bool scanForce_ = false;
+    std::wstring trayTipCache_;
+
+    // Custom scene.
     SceneConfig scene_;
     int selectedLayer_ = -1;
-    RECT rcSceneEdit_{};
-    RECT sceneView_{};
-    RECT rcSceneBgRow_{}, rcSceneBgBox_{}, rcSceneBgBtn_{}, rcSceneCanvas_{}, rcSceneChips_{},
-        rcSceneAdd_{}, rcSceneClear_{}, rcSceneOpacity_{}, rcSceneKey_{}, rcSceneTolerance_{},
-        rcSceneAudio_{}, rcSceneRemove_{}, rcSceneInfo_{};
+    int layerScroll_ = 0;
 
     // Canvas drag: 0 = none, 1 = move, 2..5 = resize (tl, tr, br, bl).
     int dragLayer_ = -1;
@@ -801,6 +966,9 @@ private:
     std::mutex previewFrameMutex_;
     SceneConfig previewScene_;
     std::thread previewThread_;
+    // WGC/pipeline teardown is slow and sometimes waits on the captured app.
+    // The UI thread hands the join to this thread so it never freezes on it.
+    std::thread previewReaper_;
     std::atomic<bool> previewRunning_{false};
     std::atomic<UINT> previewGeneration_{0};
     std::atomic<UINT64> previewPostMs_{0};
@@ -809,30 +977,44 @@ private:
     UINT previewWidth_ = 0;
     UINT previewHeight_ = 0;
 
-    // ---- UI animation ------------------------------------------------------
+    // UI animation.
     Theme themeFrom_{}, themeTo_{};
     float themeT_ = 1.0f;
     float pageT_ = 1.0f;
     float animDt_ = 0.016f;
     UINT64 lastAnimMs_ = 0;
+    bool animTimerRunning_ = false;
     float segAnim_[SegCount] = {};
+    float segVel_[SegCount] = {};
     float segTarget_[SegCount] = {};
     bool segInit_[SegCount] = {};
-    std::unordered_map<int, float> hoverAnim_;
+    std::unordered_map<int, Spring> hoverAnim_;
+    Spring settingsAnim_{};
+    Spring menuAnim_{};
+    Spring layerScrollAnim_{};
+    Spring hudPauseAnim_{};
+    Spring hudStopAnim_{};
+    // Last painted rectangle of each segmented control / switch slot, so an
+    // animation only repaints the control that is actually moving.
+    RECT segRect_[SegCount]{};
+    float pulseT_ = 0.0f;
+    float hudAppear_ = 0.0f;
+    UINT64 lastHudAnimMs_ = 0;
 
-    // ---- Notification area -------------------------------------------------
+    // Notification area.
     bool trayAdded_ = false;
     bool trayBalloonShown_ = false;
-    bool closeToTray_ = true;
     bool exitRequested_ = false;
     HICON trayIcon_ = nullptr;
     bool trayIconOwned_ = false;
-    RECT rcSetTrayRow_{}, rcSetTrayToggle_{};
 };
 
 App::~App() {
     if (startThread_.joinable()) startThread_.join();
     if (stopThread_.joinable()) stopThread_.join();
+    if (scanThread_.joinable()) scanThread_.join();
+    if (previewReaper_.joinable()) previewReaper_.join();
+    if (previewThread_.joinable()) previewThread_.join();
     Cleanup();
 }
 
@@ -866,7 +1048,7 @@ HRESULT App::Create(HINSTANCE instance, int showCommand) {
         return HRESULT_FROM_WIN32(GetLastError());
 
     HWND hwnd = CreateWindowExW(0, kClassName, kWindowTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 700, 760, nullptr, nullptr, instance,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 560, 520, nullptr, nullptr, instance,
                                 this);
     if (!hwnd) return HRESULT_FROM_WIN32(GetLastError());
 
@@ -897,7 +1079,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         BuildFonts();
 
         HICON icon = (HICON)LoadImageW(instance_, MAKEINTRESOURCEW(1), IMAGE_ICON, 64, 64,
-                                       LR_DEFAULTCOLOR);
+                                      LR_DEFAULTCOLOR);
         if (icon) {
             auto bitmap = std::make_unique<Bitmap>(icon);
             if (bitmap->GetLastStatus() == Ok) appIcon_ = std::move(bitmap);
@@ -912,6 +1094,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         SetTimer(hwnd_, kTimerRefresh, 3000, nullptr);
         RegisterHotKey(hwnd_, kHotkeyToggle, MOD_NOREPEAT, VK_F9);
         RegisterHotKey(hwnd_, kHotkeyPause, MOD_NOREPEAT, VK_F8);
+        // Summon EasyCapture from anywhere while it sits in the tray, the same
+        // way Win+Shift+S brings up Snipping Tool.
+        RegisterHotKey(hwnd_, kHotkeyShow, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'E');
         CreateTray();
 
         UpdateStatusText();
@@ -929,13 +1114,23 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         HDC dc = BeginPaint(hwnd_, &ps);
         RECT rc{};
         GetClientRect(hwnd_, &rc);
+        RECT update = ps.rcPaint;
+        if (update.right <= update.left || update.bottom <= update.top) update = rc;
         if (rc.right > 0 && rc.bottom > 0) {
             EnsureBackbuffer(dc, rc.right, rc.bottom);
             if (memDC_) {
                 Graphics g(memDC_);
+                // Only re-render what actually changed. Repainting the whole
+                // window for every animation tick or preview frame was the
+                // single biggest source of stutter.
+                g.SetClip(RectF((REAL)update.left, (REAL)update.top,
+                                (REAL)(update.right - update.left),
+                                (REAL)(update.bottom - update.top)));
                 Paint(g);
                 g.Flush();
-                BitBlt(dc, 0, 0, rc.right, rc.bottom, memDC_, 0, 0, SRCCOPY);
+                g.ResetClip();
+                BitBlt(dc, update.left, update.top, update.right - update.left,
+                       update.bottom - update.top, memDC_, update.left, update.top, SRCCOPY);
             }
         }
         EndPaint(hwnd_, &ps);
@@ -943,7 +1138,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-        RECT rc{0, 0, S(kMinClientWidth), S(kMinClientHeight)};
+        int minW = view_ == View::Scene ? kSceneMinClientWidth : kMinClientWidth;
+        int minH = view_ == View::Scene ? kSceneMinClientHeight : kMinClientHeight;
+        RECT rc{0, 0, S(minW), S(minH)};
         DWORD style = (DWORD)GetWindowLongPtrW(hwnd_, GWL_STYLE);
         DWORD exStyle = (DWORD)GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
         AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, dpi_);
@@ -957,6 +1154,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_MOUSEMOVE: {
         POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        mousePt_ = pt;
+        focusVisible_ = false;
         if (dragMode_ > 0 && dragLayer_ >= 0) {
             ApplyLayerDrag(pt);
             return 0;
@@ -966,8 +1165,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 int width = rcSceneOpacity_.right - rcSceneOpacity_.left;
                 if (width > 0) {
                     float value = (float)(pt.x - rcSceneOpacity_.left) / (float)width;
-                    scene_.layers[selectedLayer_].opacity =
-                        std::clamp(value, 0.05f, 1.0f);
+                    scene_.layers[selectedLayer_].opacity = std::clamp(value, 0.05f, 1.0f);
                     PushSceneToRecorder();
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
@@ -987,6 +1185,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case WM_MOUSELEAVE:
         mouseTracked_ = false;
+        mousePt_ = POINT{-1, -1};
         UpdateHover(Hit{});
         return 0;
     case WM_SETCURSOR:
@@ -995,64 +1194,81 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             GetCursorPos(&pt);
             ScreenToClient(hwnd_, &pt);
             Hit hit = HitTest(pt);
-            bool clickable = hit.id != UiId::None;
-            SetCursor(LoadCursorW(nullptr, clickable ? IDC_HAND : IDC_ARROW));
+            bool clickable = hit.id != UiId::None && hit.id != UiId::SettingsPanel &&
+                             hit.id != UiId::SettingsScrim;
+            bool drag = hit.id == UiId::SceneCanvas && hit.row >= 0;
+            SetCursor(LoadCursorW(nullptr, (clickable || drag) ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
         break;
     case WM_MOUSEWHEEL: {
         POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ScreenToClient(hwnd_, &pt);
-        if (tab_ == Tab::Record && PtInRect(&rcList_, pt) && !recording_) {
-            int count = ItemCount();
-            int maxScroll = std::max(0, count - VisibleRows());
-            int delta = GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
-            listScroll_ = std::clamp(listScroll_ - delta * 3, 0, maxScroll);
-            InvalidateRect(hwnd_, &rcList_, FALSE);
+        int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        if (delta == 0) return 0;
+        int steps = delta / WHEEL_DELTA;
+        if (steps == 0) steps = delta > 0 ? 1 : -1;
+
+        if (sourceMenuOpen_ && menuRows_.size() > 0) {
+            int maxScroll = std::max(0, (int)menuRows_.size() - MenuVisibleRows());
+            int next = std::clamp(menuScroll_ - steps * 2, 0, maxScroll);
+            if (next != menuScroll_) {
+                menuScroll_ = next;
+                InvalidateRect(hwnd_, &rcMenu_, FALSE);
+            }
+        } else if (view_ == View::Scene && PtInRect(&rcLayerList_, pt)) {
+            int count = (int)scene_.layers.size();
+            int visible = std::max(1, (int)(rcLayerList_.bottom - rcLayerList_.top) / S(44));
+            int maxScroll = std::max(0, count - visible);
+            int next = std::clamp(layerScroll_ - steps, 0, maxScroll);
+            if (next != layerScroll_) {
+                layerScroll_ = next;
+                layerScrollAnim_.target = (float)layerScroll_;
+                StartAnimations();
+                InvalidateRect(hwnd_, &rcInspector_, FALSE);
+            }
         }
         return 0;
     }
     case WM_LBUTTONDOWN: {
         POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        mousePt_ = pt;
         SetFocus(hwnd_);
+        mouseDown_ = true;
         Hit hit = HitTest(pt);
-        if (hit.id != UiId::None) focused_ = hit.id;
-        if (hit.id == UiId::List) {
-            if (!recording_ && hit.row >= 0) {
-                if (sceneMode_) {
-                    if (hit.row < (int)scene_.layers.size()) selectedLayer_ = hit.row;
-                } else if (screenMode_) {
-                    if (hit.row < (int)monitors_.size()) selectedMonitor_ = hit.row;
-                } else {
-                    if (hit.row < (int)windows_.size()) selectedWindow_ = windows_[hit.row].hwnd;
-                }
-                SaveSettings();
-            }
-        } else if (hit.id == UiId::SceneCanvas) {
-            if (!recording_ && !stopping_) {
-                int index = hit.row;
-                if (index >= 0 && index < (int)scene_.layers.size()) {
-                    selectedLayer_ = index;
-                    dragLayer_ = index;
-                    dragMode_ = 0;
-                    for (int corner = 0; corner < 4; ++corner) {
-                        RECT handle = LayerHandle(index, corner);
-                        if (PtInRect(&handle, pt)) {
-                            dragMode_ = 2 + corner;
-                            break;
-                        }
+        if (hit.id != UiId::None && hit.id != UiId::SettingsPanel &&
+            hit.id != UiId::SettingsScrim)
+            focused_ = hit.id;
+        pressed_ = hit.id;
+
+        if ((hit.id == UiId::MenuRow || hit.id == UiId::MenuSceneEdit) && hit.row >= 0)
+            menuFocus_ = hit.row;
+        if (hit.id == UiId::SceneLayer && hit.row >= 0 && hit.row < (int)scene_.layers.size())
+            selectedLayer_ = hit.row;
+
+        if (hit.id == UiId::SceneCanvas && !recording_ && !stopping_) {
+            int index = hit.row;
+            if (index >= 0 && index < (int)scene_.layers.size()) {
+                selectedLayer_ = index;
+                dragLayer_ = index;
+                dragMode_ = 0;
+                for (int corner = 0; corner < 4; ++corner) {
+                    RECT handle = LayerHandle(index, corner);
+                    if (PtInRect(&handle, pt)) {
+                        dragMode_ = 2 + corner;
+                        break;
                     }
-                    RECT layerRect = LayerRectOnCanvas(scene_.layers[index]);
-                    if (dragMode_ == 0 && PtInRect(&layerRect, pt)) dragMode_ = 1;
-                    if (dragMode_ > 0) {
-                        dragStartPt_ = pt;
-                        dragStartRect_ = scene_.layers[index].rect;
-                        dragStartCanvas_ = sceneView_;
-                        SetCapture(hwnd_);
-                    }
-                } else {
-                    selectedLayer_ = -1;
                 }
+                RECT layerRect = LayerRectOnCanvas(scene_.layers[index]);
+                if (dragMode_ == 0 && PtInRect(&layerRect, pt)) dragMode_ = 1;
+                if (dragMode_ > 0) {
+                    dragStartPt_ = pt;
+                    dragStartRect_ = scene_.layers[index].rect;
+                    dragStartCanvas_ = sceneView_;
+                    SetCapture(hwnd_);
+                }
+            } else {
+                selectedLayer_ = -1;
             }
         } else if (hit.id == UiId::SceneOpacity) {
             if (!recording_ && selectedLayer_ >= 0 &&
@@ -1069,20 +1285,29 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         } else if (hit.id == UiId::SceneKey) {
             if (!recording_ && selectedLayer_ >= 0 &&
                 selectedLayer_ < (int)scene_.layers.size()) {
-                RECT keySeg{rcSceneKey_.left + S(92), rcSceneKey_.top, rcSceneKey_.right,
-                            rcSceneKey_.bottom};
-                int index = SegmentIndex(keySeg, 4, pt);
+                int index = SegmentIndex(rcSceneKey_, 4, pt);
                 scene_.layers[selectedLayer_].key = index;
                 SaveScene();
                 PushSceneToRecorder();
             }
-        } else if (hit.id != UiId::None) {
-            Activate(hit.id);
+        } else if (hit.id == UiId::SettingsScrim) {
+            OpenSettings(false);
+            pressed_ = UiId::None;
+            return 0;
+        } else if (hit.id == UiId::SettingsPanel) {
+            pressed_ = UiId::None;
         }
+        StartAnimations();
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     }
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        mousePt_ = pt;
+        mouseDown_ = false;
+        UiId pressed = pressed_;
+        pressed_ = UiId::None;
+
         if (dragMode_ > 0 || draggingOpacity_) {
             if (dragMode_ > 0) SaveScene();
             dragMode_ = 0;
@@ -1090,16 +1315,59 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             draggingOpacity_ = false;
             if (GetCapture() == hwnd_) ReleaseCapture();
             PushSceneToRecorder();
+            StartAnimations();
             InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
         }
+
+        if (pressed != UiId::None) {
+            Hit hit = HitTest(pt);
+            bool same = hit.id == pressed;
+            if (pressed == UiId::MenuRow) same = hit.id == UiId::MenuRow && hit.row == menuFocus_;
+            if (same) Activate(pressed);
+        }
+        StartAnimations();
+        InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
+    }
     case WM_CAPTURECHANGED:
         dragMode_ = 0;
         dragLayer_ = -1;
         draggingOpacity_ = false;
         return 0;
     case WM_KEYDOWN: {
+        focusVisible_ = true;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (wParam == VK_ESCAPE) {
+            if (sourceMenuOpen_) {
+                OpenSourceMenu(false);
+            } else if (settingsOpen_) {
+                OpenSettings(false);
+            } else if (recording_) {
+                TogglePause();
+            } else if (view_ == View::Scene && !stopping_) {
+                view_ = View::Home;
+                OnViewChanged();
+            }
+            return 0;
+        }
+        if (sourceMenuOpen_) {
+            if (wParam == VK_UP || wParam == VK_DOWN) {
+                if (!menuRows_.empty()) {
+                    if (menuFocus_ < 0) menuFocus_ = 0;
+                    menuFocus_ = std::clamp(menuFocus_ + (wParam == VK_UP ? -1 : 1), 0,
+                                            (int)menuRows_.size() - 1);
+                    EnsureMenuRowVisible(menuFocus_);
+                    InvalidateRect(hwnd_, &rcMenu_, FALSE);
+                }
+                return 0;
+            }
+            if (wParam == VK_RETURN || wParam == VK_SPACE) {
+                if (menuFocus_ >= 0) ActivateMenuRow(menuFocus_);
+                return 0;
+            }
+            if (wParam == VK_TAB) return 0;
+        }
         if (wParam == VK_TAB) {
             MoveFocus(shift ? -1 : 1);
             return 0;
@@ -1114,11 +1382,15 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         break;
     }
+    case WM_CHAR:
+        break;
     case WM_HOTKEY:
         if (wParam == kHotkeyToggle) {
             ToggleRecording();
         } else if (wParam == kHotkeyPause) {
             TogglePause();
+        } else if (wParam == kHotkeyShow) {
+            ShowFromTray();
         }
         return 0;
     case WM_TIMER:
@@ -1130,14 +1402,21 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         } else if (wParam == kTimerBlink && recording_) {
             blinkOn_ = !blinkOn_;
             UpdateHud();
-            if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
+            if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_))
+                InvalidateRect(hwnd_, &rcTimer_, FALSE);
         } else if (wParam == kTimerRefresh) {
-            if (!recording_ && tab_ == Tab::Record && !screenMode_ && !sceneMode_ &&
-                IsWindowVisible(hwnd_) && !IsIconic(hwnd_))
-                RefreshWindowsOnly();
+            if (sourceMenuOpen_ ||
+                ((view_ == View::Home || view_ == View::Scene) && !recording_ && !starting_ &&
+                 !stopping_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_))) {
+                RequestSourceScan(false);
+            }
             UpdateTrayTip();
         } else if (wParam == kTimerAnim) {
             TickAnimations();
+        } else if (wParam == kTimerSave) {
+            KillTimer(hwnd_, kTimerSave);
+            saveTimerRunning_ = false;
+            FlushPendingWrites();
         }
         return 0;
     case WM_SETTINGCHANGE:
@@ -1146,7 +1425,6 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     case WM_DISPLAYCHANGE:
-        if (!screenMode_) break;
         RefreshSources(true);
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
@@ -1160,13 +1438,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             recording_ = true;
             paused_ = false;
             blinkOn_ = true;
-            focused_ = UiId::Start;
+            focused_ = UiId::Record;
             lastFile_.clear();
+            settingsOpen_ = false;
+            sourceMenuOpen_ = false;
             SetTimer(hwnd_, kTimerRecording, 200, nullptr);
             SetTimer(hwnd_, kTimerBlink, 500, nullptr);
             hudTarget_ = TargetName();
             CreateHud();
             ShowHud();
+            StartAnimations();
             UpdateStatusText();
             UpdateTitle();
             UpdateTrayTip();
@@ -1175,12 +1456,15 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 ShowWindow(hwnd_, SW_MINIMIZE);
                 minimizedByUs_ = true;
             }
+            Layout();
             InvalidateRect(hwnd_, nullptr, FALSE);
         } else {
             statusText_ = L().errStart;
             InvalidateRect(hwnd_, nullptr, FALSE);
             std::wstring error = recorder_.LastError();
-            if (error.empty()) error = std::wstring(L().errStart) + L"\n" + HResultToString(FAILED(hr) ? hr : E_FAIL);
+            if (error.empty())
+                error = std::wstring(L().errStart) + L"\n" +
+                        HResultToString(FAILED(hr) ? hr : E_FAIL);
             MessageBoxW(hwnd_, error.c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
         }
         if (closeRequested_) {
@@ -1201,6 +1485,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         UpdateStatusText();
         UpdateTitle();
         UpdateTrayTip();
+        Layout();
         InvalidateRect(hwnd_, nullptr, FALSE);
 
         if (!pendingMessage_.empty() || (lastFile_.empty() && !finalizeError.empty())) {
@@ -1235,12 +1520,20 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_EC_PREVIEW_FRAME:
-        if (tab_ == Tab::Scene && !recording_)
-            InvalidateRect(hwnd_, &rcSceneCanvas_, FALSE);
-        return 0;
     case WM_EC_PREVIEW_STATE:
-        if (tab_ == Tab::Scene) InvalidateRect(hwnd_, &rcSceneCanvas_, FALSE);
+        if (view_ == View::Scene && !recording_) InvalidateRect(hwnd_, &sceneView_, FALSE);
         return 0;
+    case WM_EC_SOURCES_READY: {
+        std::vector<AppWindow> list;
+        {
+            std::lock_guard<std::mutex> lock(scanMutex_);
+            list = std::move(scanWindows_);
+            scanWindows_.clear();
+        }
+        ApplyWindowList(std::move(list));
+        if (sourceMenuOpen_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
     case WM_EC_TRAY: {
         UINT event = LOWORD(lParam);
         if (event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK ||
@@ -1279,8 +1572,6 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (stopping_) {
-            // A save is in progress; finishing it is what keeps the file valid.
-            // The status bar already shows "Saving video…" with a timer.
             closeRequested_ = true;
             return 0;
         }
@@ -1309,12 +1600,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd_, kTimerRefresh);
         KillTimer(hwnd_, kTimerBlink);
         KillTimer(hwnd_, kTimerAnim);
+        KillTimer(hwnd_, kTimerSave);
+        saveTimerRunning_ = false;
         UnregisterHotKey(hwnd_, kHotkeyToggle);
         UnregisterHotKey(hwnd_, kHotkeyPause);
-        SaveSettings();
+        UnregisterHotKey(hwnd_, kHotkeyShow);
+        FlushPendingWrites();
         StopPreview();
         if (startThread_.joinable()) startThread_.join();
         if (stopThread_.joinable()) stopThread_.join();
+        if (scanThread_.joinable()) scanThread_.join();
         recorder_.Stop();
         DestroyTray();
         if (hud_) {
@@ -1333,17 +1628,24 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 void App::ApplyInitialSize() {
     dpi_ = GetDpiForWindow(hwnd_);
     BuildFonts();
+    ResizeForView(view_ == View::Scene);
+}
+
+void App::ResizeForView(bool scene) {
+    int logicalW = scene ? kSceneLogicalWidth : kLogicalWidth;
+    int logicalH = scene ? kSceneLogicalHeight : kLogicalHeight;
+    int minW = scene ? kSceneMinClientWidth : kMinClientWidth;
+    int minH = scene ? kSceneMinClientHeight : kMinClientHeight;
 
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int workWidth = MulDiv(work.right - work.left, 96, (int)dpi_);
-    int workHeight = MulDiv(work.bottom - work.top, 96, (int)dpi_);
+    int workW = MulDiv(work.right - work.left, 96, (int)dpi_);
+    int workH = MulDiv(work.bottom - work.top, 96, (int)dpi_);
+    logicalW = std::clamp(logicalW, minW, std::max(minW, workW - 32));
+    logicalH = std::clamp(logicalH, minH, std::max(minH, workH - 32));
 
-    int logicalWidth = std::min(kLogicalWidth, std::max(kMinClientWidth, workWidth - 24));
-    int logicalHeight = std::min(kLogicalHeight, std::max(kMinClientHeight, workHeight - 24));
-
-    int clientW = MulDiv(logicalWidth, dpi_, 96);
-    int clientH = MulDiv(logicalHeight, dpi_, 96);
+    int clientW = MulDiv(logicalW, dpi_, 96);
+    int clientH = MulDiv(logicalH, dpi_, 96);
 
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd_, GWL_STYLE);
     DWORD exStyle = (DWORD)GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
@@ -1352,25 +1654,31 @@ void App::ApplyInitialSize() {
 
     int windowW = windowRect.right - windowRect.left;
     int windowH = windowRect.bottom - windowRect.top;
-    int x = work.left + ((work.right - work.left) - windowW) / 2;
-    int y = work.top + ((work.bottom - work.top) - windowH) / 2;
+
+    RECT current{};
+    GetWindowRect(hwnd_, &current);
+    int x = (current.left + current.right) / 2 - windowW / 2;
+    int y = (current.top + current.bottom) / 2 - windowH / 2;
+    x = std::clamp<LONG>(x, work.left, std::max<LONG>(work.left, work.right - (LONG)windowW));
+    y = std::clamp<LONG>(y, work.top, std::max<LONG>(work.top, work.bottom - (LONG)windowH));
+
     SetWindowPos(hwnd_, nullptr, x, y, windowW, windowH, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void App::ReleaseFonts() {
+    fontBrand_.reset();
     fontTitle_.reset();
-    fontSubtitle_.reset();
-    fontSection_.reset();
     fontBody_.reset();
     fontBodyStrong_.reset();
     fontSmall_.reset();
     fontSmallStrong_.reset();
+    fontTiny_.reset();
+    fontCaption_.reset();
     fontButton_.reset();
-    fontStatus_.reset();
     fontIcon_.reset();
     fontIconSmall_.reset();
     fontIconLarge_.reset();
-    fontTab_.reset();
+    fontTimer_.reset();
     fontHudTimer_.reset();
     fontHudSmall_.reset();
     delete family_;
@@ -1408,32 +1716,33 @@ void App::BuildFonts() {
         familyIcon_ = new FontFamily(L"Segoe UI Symbol");
     }
 
-    auto regular = [&](float px, int style) {
-        return std::make_unique<Font>(family_, SF(px), style, UnitPixel);
+    auto regular = [&](float px) {
+        return std::make_unique<Font>(family_, SF(px), FontStyleRegular, UnitPixel);
     };
     auto semi = [&](float px) {
-        return semiIsFamily_ ? std::make_unique<Font>(familySemi_, SF(px), FontStyleRegular, UnitPixel)
-                             : std::make_unique<Font>(family_, SF(px), FontStyleBold, UnitPixel);
+        return semiIsFamily_
+                   ? std::make_unique<Font>(familySemi_, SF(px), FontStyleRegular, UnitPixel)
+                   : std::make_unique<Font>(family_, SF(px), FontStyleBold, UnitPixel);
     };
     auto icon = [&](float px) {
         return std::make_unique<Font>(familyIcon_, SF(px), FontStyleRegular, UnitPixel);
     };
 
-    fontTitle_ = semi(19.0f);
-    fontSubtitle_ = regular(12.0f, FontStyleRegular);
-    fontSection_ = semi(12.0f);
-    fontBody_ = regular(14.0f, FontStyleRegular);
+    fontBrand_ = semi(15.0f);
+    fontTitle_ = semi(22.0f);
+    fontBody_ = regular(14.0f);
     fontBodyStrong_ = semi(14.0f);
-    fontSmall_ = regular(12.0f, FontStyleRegular);
+    fontSmall_ = regular(12.0f);
     fontSmallStrong_ = semi(12.0f);
+    fontTiny_ = regular(11.0f);
+    fontCaption_ = semi(13.0f);
     fontButton_ = semi(14.0f);
-    fontStatus_ = regular(12.0f, FontStyleRegular);
     fontIcon_ = icon(16.0f);
-    fontIconSmall_ = icon(12.0f);
-    fontIconLarge_ = icon(20.0f);
-    fontTab_ = semi(14.0f);
+    fontIconSmall_ = icon(11.0f);
+    fontIconLarge_ = icon(26.0f);
+    fontTimer_ = semi(26.0f);
     fontHudTimer_ = semi(15.0f);
-    fontHudSmall_ = regular(11.0f, FontStyleRegular);
+    fontHudSmall_ = regular(10.5f);
 }
 
 void App::ApplyTheme(bool force) {
@@ -1483,1038 +1792,240 @@ void App::Layout() {
     GetClientRect(hwnd_, &rc);
     if (rc.right <= 0 || rc.bottom <= 0) return;
 
-    int margin = S(kMargin);
-    contentX_ = margin;
-    contentRight_ = rc.right - margin;
-    int x0 = contentX_;
-    int right = contentRight_;
-
-    int y = S(18);
-    rcHeaderIcon_ = {x0, y, x0 + S(36), y + S(36)};
-    rcHeaderTitle_ = {x0 + S(46), y - S(2), right - S(132), y + S(20)};
-    rcHeaderSub_ = {x0 + S(47), y + S(19), right - S(132), y + S(35)};
-    rcStatusPill_ = {right - S(118), y + S(4), right, y + S(32)};
-    rcDividerTop_ = {x0, y + S(50), right, y + S(51)};
-
-    rcTabBar_ = {x0, rcDividerTop_.bottom + S(6), right, rcDividerTop_.bottom + S(6) + S(38)};
-    rcTabRecord_ = {x0, rcTabBar_.top, x0 + S(84), rcTabBar_.bottom};
-    rcTabScene_ = {x0 + S(84), rcTabBar_.top, x0 + S(84) + S(96), rcTabBar_.bottom};
-    rcTabSettings_ = {rcTabScene_.right, rcTabBar_.top, rcTabScene_.right + S(104),
-                      rcTabBar_.bottom};
-
-    LayoutFooter();
-    if (tab_ == Tab::Record) {
-        LayoutRecord();
-    } else if (tab_ == Tab::Scene) {
-        LayoutScene();
-    } else {
-        LayoutSettings();
-    }
+    LayoutHome();
+    LayoutScene();
+    LayoutSettings();
+    if (sourceMenuOpen_) LayoutSourceMenu();
 }
 
-void App::LayoutFooter() {
+void App::LayoutHome() {
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    int x0 = contentX_;
-    int right = contentRight_;
-    int bottom = rc.bottom - S(16);
+    int W = rc.right, H = rc.bottom;
+    int x0 = S(kMargin);
+    int x1 = W - S(kMargin);
+    if (x1 - x0 < S(200)) return;
 
-    if (tab_ == Tab::Settings) {
-        rcDone_ = {right - S(104), bottom - S(kButtonHeight), right, bottom};
-        rcDividerBottom_ = {x0, bottom - S(kButtonHeight) - S(14), right,
-                            bottom - S(kButtonHeight) - S(13)};
-        rcStatus_ = {x0, rcDividerBottom_.top - S(24), right - S(120), rcDividerBottom_.top - S(6)};
+    rcGear_ = {x1 - S(32), S(12), x1, S(44)};
+
+    rcSource_ = {x0, S(52), x1, S(52) + S(140)};
+    int tile = S(76);
+    int tileTop = rcSource_.top + ((rcSource_.bottom - rcSource_.top) - tile) / 2;
+    rcSourceTile_ = {rcSource_.left + S(18), tileTop, rcSource_.left + S(18) + tile,
+                     tileTop + tile};
+
+    rcAudioLabel_ = {x0 + S(2), rcSource_.bottom + S(14), x1, rcSource_.bottom + S(30)};
+    rcAudioRow_ = {x0, rcAudioLabel_.bottom + S(4), x1, rcAudioLabel_.bottom + S(4) + S(36)};
+
+    int audioCount = AudioOptionCount();
+    int audioWidth = rcAudioRow_.right - rcAudioRow_.left;
+    for (int i = 0; i < 4; ++i) {
+        int left = rcAudioRow_.left + MulDiv(audioWidth, i, std::max(1, audioCount));
+        int right = i == audioCount - 1
+                        ? rcAudioRow_.right
+                        : rcAudioRow_.left + MulDiv(audioWidth, i + 1, std::max(1, audioCount));
+        rcAudio_[i] = {left, rcAudioRow_.top, right, rcAudioRow_.bottom};
+    }
+
+    int areaTop = rcAudioRow_.bottom + S(24);
+    rcTimer_ = {x0, areaTop, x1, areaTop + S(28)};
+    if (recording_) {
+        int gap = S(10);
+        int half = (x1 - x0 - gap) / 2;
+        rcPause_ = {x0, areaTop + S(36), x0 + half, areaTop + S(36) + S(46)};
+        rcStop_ = {x0 + half + gap, rcPause_.top, x1, rcPause_.bottom};
+        rcRecord_ = RECT{};
     } else {
-        rcStart_ = {right - S(176), bottom - S(kButtonHeight), right, bottom};
-        rcOpenFolder_ = {rcStart_.left - S(8) - S(126), bottom - S(kButtonHeight),
-                         rcStart_.left - S(8), bottom};
-        rcStatus_ = {x0, rcStart_.top - S(24), right, rcStart_.top - S(6)};
-        int divY = rcStatus_.top - S(8);
-        rcDividerBottom_ = {x0, divY, right, divY + 1};
+        rcRecord_ = {x0, areaTop, x1, areaTop + S(52)};
+        rcPause_ = RECT{};
+        rcStop_ = RECT{};
     }
-}
 
-void App::LayoutRecord() {
-    int x0 = contentX_;
-    int right = contentRight_;
+    // The hotkey footnote sits under the primary action, at the same place in
+    // both states so nothing jumps when recording starts.
+    int hintTop = areaTop + S(96);
+    rcHint_ = {x0, hintTop, x1, hintTop + S(18)};
 
-    int top = rcTabBar_.bottom + S(18);
-    rcSourceSeg_ = {x0, top, x0 + S(330), top + S(kControlHeight)};
-    rcRefresh_ = {right - S(96), top, right, top + S(kControlHeight)};
-
-    int headerTop = rcSourceSeg_.bottom + S(14);
-    rcListHeader_ = {x0, headerTop, right, headerTop + S(18)};
-    int listTop = rcListHeader_.bottom + S(6);
-
-    int divY = rcDividerBottom_.top;
-    int audioBottom = divY - S(14);
-    rcAudioRow_ = {x0, audioBottom - S(kControlHeight), right, audioBottom};
-    rcAudioSeg_ = {right - S(330), rcAudioRow_.top, right, rcAudioRow_.bottom};
-
-    int listBottom = rcAudioRow_.top - S(14);
-    rcList_ = {x0, listTop, right, std::max(listTop + S(60), listBottom)};
-    rcSceneEdit_ = {right - S(150), rcList_.top + S(16), right - S(16), rcList_.top + S(16) + S(34)};
-}
-
-void App::LayoutScene() {
-    int x0 = contentX_;
-    int right = contentRight_;
-
-    int y = rcTabBar_.bottom + S(18);
-    rcSceneBgRow_ = {x0, y, right, y + S(kControlHeight)};
-    rcSceneBgBox_ = {x0 + S(110), y, right - S(108), y + S(kControlHeight)};
-    rcSceneBgBtn_ = {right - S(100), y, right, y + S(kControlHeight)};
-
-    int contentBottom = rcDividerBottom_.top - S(14);
-    int actionH = S(34);
-
-    // Bottom action row: Clear / Add window / Remove layer, right aligned.
-    rcSceneRemove_ = {right - S(132), contentBottom - actionH, right, contentBottom};
-    rcSceneAdd_ = {rcSceneRemove_.left - S(8) - S(126), contentBottom - actionH,
-                   rcSceneRemove_.left - S(8), contentBottom};
-    rcSceneClear_ = {rcSceneAdd_.left - S(8) - S(96), contentBottom - actionH,
-                     rcSceneAdd_.left - S(8), contentBottom};
-
-    // Chroma key row: label + 4-segment control, layer audio switch on the right.
-    int keyTop = contentBottom - actionH - S(10) - S(30);
-    // Wide enough for the longest segment label ("Xanh dương").
-    rcSceneKey_ = {x0, keyTop, x0 + S(440), keyTop + S(30)};
-    rcSceneAudio_ = {right - S(150), keyTop, right, keyTop + S(30)};
-    rcSceneTolerance_ = {};
-
-    // Opacity row.
-    int sliderTop = keyTop - S(10) - S(30);
-    rcSceneOpacity_ = {x0 + S(110), sliderTop, right - S(56), sliderTop + S(30)};
-
-    int canvasTop = rcSceneBgRow_.bottom + S(14);
-    int canvasBottom = sliderTop - S(14);
-    rcSceneCanvas_ = {x0, canvasTop, right, std::max(canvasTop + S(120), canvasBottom)};
-    rcSceneChips_ = {};
-    rcSceneInfo_ = {};
-
-    // Letterboxed view of the composed scene inside the canvas card. Keeping the
-    // background aspect ratio means normalized layer coordinates map 1:1 to the
-    // pixels the user drags over.
-    int pad = S(10);
-    int availW = std::max(S(40), (int)(rcSceneCanvas_.right - rcSceneCanvas_.left) - pad * 2);
-    int availH = std::max(S(30), (int)(rcSceneCanvas_.bottom - rcSceneCanvas_.top) - pad * 2);
-    SIZE source = SceneAspectSize();
-    float aspect = source.cy > 0 ? (float)source.cx / (float)source.cy : 16.0f / 9.0f;
-    if (aspect < 0.2f || aspect > 8.0f) aspect = 16.0f / 9.0f;
-
-    int viewW = availW;
-    int viewH = (int)std::lround((float)viewW / aspect);
-    if (viewH > availH) {
-        viewH = availH;
-        viewW = (int)std::lround((float)viewH * aspect);
-    }
-    int viewX = rcSceneCanvas_.left + ((rcSceneCanvas_.right - rcSceneCanvas_.left) - viewW) / 2;
-    int viewY = rcSceneCanvas_.top + ((rcSceneCanvas_.bottom - rcSceneCanvas_.top) - viewH) / 2;
-    sceneView_ = {viewX, viewY, viewX + viewW, viewY + viewH};
+    rcFooter_ = {x0, H - S(36), x1, H - S(12)};
+    rcFooterLink_ = {x1 - S(116), rcFooter_.top, x1, rcFooter_.bottom};
 }
 
 void App::LayoutSettings() {
-    int x0 = contentX_;
-    int right = contentRight_;
-    int rowH = S(44);
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int W = rc.right, H = rc.bottom;
+    int pw = S(360);
+    if (W - S(24) < pw) pw = W - S(24);
+    if (pw < S(280)) pw = S(280);
+    rcSetPanel_ = {W - S(12) - pw, S(12), W - S(12), H - S(12)};
 
-    int y = rcTabBar_.bottom + S(18) + S(22);
-    rcSetThemeRow_ = {x0, y, right, y + rowH};
-    rcSetLangRow_ = {x0, rcSetThemeRow_.bottom, right, rcSetThemeRow_.bottom + rowH};
-    y = rcSetLangRow_.bottom + S(18) + S(22);
-    rcSetAudioRow_ = {x0, y, right, y + rowH};
-    rcSetFpsRow_ = {x0, rcSetAudioRow_.bottom, right, rcSetAudioRow_.bottom + rowH};
-    rcSetQualityRow_ = {x0, rcSetFpsRow_.bottom, right, rcSetFpsRow_.bottom + rowH};
-    rcSetFolderRow_ = {x0, rcSetQualityRow_.bottom, right, rcSetQualityRow_.bottom + rowH};
-    rcSetMinimizeRow_ = {x0, rcSetFolderRow_.bottom, right, rcSetFolderRow_.bottom + rowH};
-    rcSetTrayRow_ = {x0, rcSetMinimizeRow_.bottom, right, rcSetMinimizeRow_.bottom + rowH};
-    y = rcSetTrayRow_.bottom + S(18) + S(22);
-    rcSetLogRow_ = {x0, y, right, y + rowH};
+    int x0 = rcSetPanel_.left + S(16);
+    int x1 = rcSetPanel_.right - S(16);
+    int top = rcSetPanel_.top;
 
-    rcThemeSeg_ = {right - S(246), rcSetThemeRow_.top + S(6), right, rcSetThemeRow_.bottom - S(6)};
-    rcLangSeg_ = {right - S(206), rcSetLangRow_.top + S(6), right, rcSetLangRow_.bottom - S(6)};
-    rcSetAudioSeg_ = {right - S(330), rcSetAudioRow_.top + S(6), right, rcSetAudioRow_.bottom - S(6)};
-    rcSetFpsSeg_ = {right - S(146), rcSetFpsRow_.top + S(6), right, rcSetFpsRow_.bottom - S(6)};
-    rcSetQualitySeg_ = {right - S(146), rcSetQualityRow_.top + S(6), right,
-                        rcSetQualityRow_.bottom - S(6)};
-    rcSetFolderBox_ = {x0 + S(160), rcSetFolderRow_.top + S(6), right - S(104),
-                       rcSetFolderRow_.bottom - S(6)};
-    rcSetFolderBtn_ = {right - S(96), rcSetFolderRow_.top + S(6), right,
-                       rcSetFolderRow_.bottom - S(6)};
-    rcSetToggle_ = {right - S(46), rcSetMinimizeRow_.top + S(10), right,
-                    rcSetMinimizeRow_.top + S(34)};
-    rcSetTrayToggle_ = {right - S(46), rcSetTrayRow_.top + S(10), right, rcSetTrayRow_.top + S(34)};
-    rcSetLogBtn_ = {right - S(120), rcSetLogRow_.top + S(6), right, rcSetLogRow_.bottom - S(6)};
+    rcSetClose_ = {x1 - S(32), top + S(10), x1, top + S(42)};
+
+    int segW = S(168);
+    if (segW > x1 - x0 - S(96)) segW = std::max(S(120), x1 - x0 - S(96));
+
+    // Rows are packed from the top and share the leftover height, so the panel
+    // works both at the minimum window size and on a tall display.
+    const int rowH = S(32);
+    const int headerH = S(50);
+    int rowsH = rowH * 4 + S(36) * 2 + S(28) * 2 + S(22) + S(18);
+    int trade = rcSetPanel_.bottom - top - headerH - rowsH - S(8) * 3 - S(12);
+    int gap = std::clamp(trade / 9, 0, S(10));
+
+    int y = top + headerH;
+
+    rcSetTheme_ = {x1 - segW, y, x1, y + rowH};
+    y += rowH + gap;
+
+    rcSetLang_ = {x1 - segW, y, x1, y + rowH};
+    y += rowH + gap;
+
+    rcSetDiv_[0] = {x0, y, x1, y + 1};
+    y += 1 + gap;
+
+    rcSetFps_ = {x1 - segW, y, x1, y + rowH};
+    y += rowH + gap;
+
+    rcSetQuality_ = {x1 - segW, y, x1, y + rowH};
+    y += rowH + gap;
+
+    rcSetFolder_ = {x0, y, x1, y + S(36)};
+    y += S(36) + gap;
+
+    rcSetDiv_[1] = {x0, y, x1, y + 1};
+    y += 1 + gap;
+
+    rcSetMin_ = {x1 - S(44), y + S(2), x1, y + S(26)};
+    y += S(28) + gap;
+
+    rcSetTray_ = {x1 - S(44), y + S(2), x1, y + S(26)};
+    y += S(28) + gap;
+
+    rcSetDiv_[2] = {x0, y, x1, y + 1};
+    y += 1 + gap;
+
+    rcSetScene_ = {x0, y, x1, y + S(36)};
+    y += S(36) + gap;
+
+    rcSetLog_ = {x0, y, x1, y + S(22)};
+    y += S(22) + gap;
+
+    rcSetVersion_ = {x0, y, x1, y + S(18)};
 }
 
-void App::Paint(Graphics& g) {
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    g.Clear(theme_.windowBg);
+void App::LayoutScene() {
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int W = rc.right, H = rc.bottom;
+    if (W <= 0 || H <= 0) return;
 
-    PaintHeader(g);
-    PaintTabs(g);
-    PaintPage(g);
-    PaintFooter(g);
+    int x0 = S(20), x1 = W - S(20);
+    rcBack_ = {x0, S(14), x0 + S(32), S(46)};
+    rcSceneTitle_ = {x0 + S(44), S(14), x1 - S(480), S(46)};
+    rcSceneClear_ = {x1 - S(32), S(14), x1, S(46)};
+    rcSceneAdd_ = {rcSceneClear_.left - S(8) - S(136), S(14), rcSceneClear_.left - S(8), S(46)};
+    rcSceneBgBtn_ = {rcSceneAdd_.left - S(8) - S(172), S(14), rcSceneAdd_.left - S(8), S(46)};
 
-    if (GetFocus() == hwnd_ && focused_ != UiId::None) {
-        RECT rc = RectOf(focused_);
-        if (rc.right > rc.left && rc.bottom > rc.top) DrawFocusRing(g, rc, S(kRadiusControl));
+    int top = S(60);
+    int bottom = H - S(20);
+    int inspectorW = S(260);
+    rcInspector_ = {x1 - inspectorW, top, x1, bottom};
+
+    RECT area{x0, top, rcInspector_.left - S(16), bottom};
+    int pad = S(12);
+    int hintH = S(22);
+    SIZE aspect = SceneAspectSize();
+    float ar = (aspect.cy > 0) ? (float)aspect.cx / (float)aspect.cy : 16.0f / 9.0f;
+    int availW = std::max(S(80), (int)(area.right - area.left) - pad * 2);
+    int availH = std::max(S(60), (int)(area.bottom - area.top) - pad * 2 - hintH);
+    int viewW = availW;
+    int viewH = (int)std::lround((float)viewW / std::max(0.1f, ar));
+    if (viewH > availH) {
+        viewH = availH;
+        viewW = (int)std::lround((float)viewH * ar);
     }
-}
+    int viewX = area.left + ((area.right - area.left) - viewW) / 2;
+    int viewY = area.top + ((area.bottom - area.top) - viewH - hintH) / 2;
+    sceneView_ = {viewX, viewY, viewX + viewW, viewY + viewH};
+    rcSceneCanvas_ = sceneView_;
 
-void App::PaintPage(Graphics& g) {
-    if (tab_ == Tab::Record)
-        PaintRecord(g);
-    else if (tab_ == Tab::Scene)
-        PaintScene(g);
-    else
-        PaintSettings(g);
+    // The player card hugs the stage so the editor does not show a big empty
+    // frame around the composition.
+    rcSceneCanvasCard_ = {sceneView_.left - pad, sceneView_.top - pad,
+                          sceneView_.right + pad, sceneView_.bottom + pad + hintH};
+    rcSceneHint_ = {rcSceneCanvasCard_.left + pad, sceneView_.bottom + S(2),
+                    rcSceneCanvasCard_.right - pad, rcSceneCanvasCard_.bottom - S(4)};
 
-    // Page change: the new content fades in from the window background.
-    float t = EaseOutCubic(std::clamp(pageT_, 0.0f, 1.0f));
-    if (t < 0.999f) {
-        RECT content{contentX_, rcTabBar_.bottom, contentRight_,
-                     std::max(rcTabBar_.bottom, rcDividerBottom_.top)};
-        SolidBrush veil(WithAlpha(theme_.windowBg, (BYTE)std::lround((1.0f - t) * 240.0f)));
-        g.FillRectangle(&veil, ToRectF(content));
-    }
-}
+    int ix0 = rcInspector_.left + S(14);
+    int ix1 = rcInspector_.right - S(14);
+    int iy = rcInspector_.top + S(12);
+    rcLayerLabel_ = {ix0, iy, ix1, iy + S(20)};
+    iy += S(26);
 
-void App::DrawCard(Graphics& g, const RECT& rc) {
-    FillRound(g, rc, S(kRadiusCard), theme_.cardBg);
-    StrokeRound(g, rc, S(kRadiusCard), theme_.cardStroke, S(1));
-}
+    int count = (int)scene_.layers.size();
+    int visible = std::clamp(count, 0, 4);
+    int listH = visible > 0 ? visible * S(44) + S(4) : S(56);
+    int maxListH = (rcInspector_.bottom - iy) - S(250);
+    if (maxListH > S(44)) listH = std::min(listH, maxListH);
+    rcLayerList_ = {ix0 - S(6), iy, ix1 + S(6), iy + listH};
+    iy = rcLayerList_.bottom + S(14);
 
-void App::DrawFocusRing(Graphics& g, const RECT& rc, int radius) {
-    RECT ring = rc;
-    InflateRect(&ring, -S(1), -S(1));
-    StrokeRound(g, ring, radius + S(2), theme_.focus, S(2));
-}
+    int maxScroll = std::max(0, count - std::max(1, listH / S(44)));
+    layerScroll_ = std::clamp(layerScroll_, 0, maxScroll);
+    layerScrollAnim_.target = (float)layerScroll_;
 
-void App::DrawSegmented(Graphics& g, const RECT& container, const SegItem* items, int count,
-                        int selected, bool enabled, int slot) {
-    if (count <= 0) return;
-    int radius = S(kRadiusControl);
-    FillRound(g, container, radius, theme_.segmentBg);
-    StrokeRound(g, container, radius, theme_.controlStroke, S(1));
+    if (SelectedLayerIndex() >= 0) {
+        rcSceneOpacityLabel_ = {ix0, iy, ix1, iy + S(16)};
+        iy += S(20);
+        rcSceneOpacity_ = {ix0, iy, ix1, iy + S(22)};
+        iy += S(32);
 
-    int width = container.right - container.left;
-    float itemWidth = (float)width / (float)count;
+        rcSceneKeyLabel_ = {ix0, iy, ix1, iy + S(16)};
+        iy += S(20);
+        rcSceneKey_ = {ix0, iy, ix1, iy + S(28)};
+        iy += S(38);
 
-    // The selection pill slides from the previous index to the new one.
-    float pos = SegPos(slot, (float)selected);
-    float pillLeft = (float)container.left + itemWidth * pos;
-    RECT pill{(LONG)std::lround(pillLeft) + S(2), container.top + S(2),
-              (LONG)std::lround(pillLeft + itemWidth) - S(2), container.bottom - S(2)};
-    if (pill.right > pill.left) {
-        FillRound(g, pill, radius - S(1), theme_.segmentSelected);
-        StrokeRound(g, pill, radius - S(1), theme_.segmentSelectedStroke, S(1));
-    }
+        rcSceneAudio_ = {ix1 - S(44), iy, ix1, iy + S(24)};
+        iy += S(34);
 
-    for (int i = 0; i < count; ++i) {
-        int left = container.left + MulDiv(width, i, count);
-        int right = (i == count - 1) ? container.right : container.left + MulDiv(width, i + 1, count);
-        RECT item{left, container.top, right, container.bottom};
-        bool isSelected = i == selected;
-        bool hovered = enabled && hover_.id == items[i].id;
-        if (hovered && !isSelected) {
-            RECT fill = item;
-            InflateRect(&fill, -S(2), -S(2));
-            float t = HoverT(items[i].id);
-            if (t > 0.01f) FillRound(g, fill, radius - S(1), WithAlpha(Mix(theme_.segmentBg,
-                                                                          theme_.hover, 1.0f),
-                                                                      (BYTE)std::lround(150.0f * t)));
-        }
-        Color color = !enabled ? theme_.textDisabled
-                               : (isSelected ? theme_.textPrimary : theme_.textSecondary);
-        DrawLabel(g, items[i].text, isSelected ? fontSmallStrong_.get() : fontSmall_.get(), color,
-                  item, StringAlignmentCenter);
-    }
-}
-
-void App::DrawOptionRow(Graphics& g, const RECT& row, const std::wstring& label,
-                        const RECT& control, const std::wstring&) {
-    RECT labelRect{row.left, row.top, control.left - S(14), row.bottom};
-    DrawLabel(g, label, fontBody_.get(), theme_.textPrimary, labelRect);
-}
-
-void App::DrawSwitch(Graphics& g, const RECT& rc, bool on, bool enabled, float hover, int slot) {
-    int h = rc.bottom - rc.top;
-    int radius = h / 2;
-    Color track = on ? theme_.accent : theme_.segmentBg;
-    if (!enabled) track = Mix(track, theme_.windowBg, 0.5f);
-    FillRound(g, rc, radius, track);
-    StrokeRound(g, rc, radius, on ? WithAlpha(theme_.accent, 140) : theme_.controlStroke, S(1));
-
-    int knob = h - S(6);
-    int travel = rc.right - rc.left - S(6) - knob;
-    float pos = SegPos(slot, on ? 1.0f : 0.0f);
-    int cx = rc.left + S(3) + (int)std::lround((float)travel * std::clamp(pos, 0.0f, 1.0f));
-    RECT knobRect{cx, rc.top + S(3), cx + knob, rc.bottom - S(3)};
-    Color knobColor = enabled ? Rgb(255, 255, 255) : Rgb(235, 235, 235);
-    if (hover > 0.01f && enabled) {
-        SolidBrush glow(WithAlpha(Rgb(0, 0, 0), (BYTE)std::lround(20.0f * hover)));
-        g.FillEllipse(&glow, knobRect.left - S(2), knobRect.top - S(3), knob + S(4),
-                      knob + S(6));
-    }
-    FillRound(g, knobRect, knob / 2, knobColor);
-}
-
-void App::DrawSlider(Graphics& g, const RECT& rc, float value, bool enabled, float hover) {
-    int cy = (rc.top + rc.bottom) / 2;
-    int knob = S(14);
-    int left = rc.left + knob / 2;
-    int right = rc.right - knob / 2;
-    Color trackColor = enabled ? theme_.segmentBg : WithAlpha(theme_.segmentBg, 120);
-    RECT track{left, cy - S(2), right, cy + S(2)};
-    FillRound(g, track, S(2), trackColor);
-
-    value = std::clamp(value, 0.0f, 1.0f);
-    int fillRight = left + (int)std::lround((float)(right - left) * value);
-    RECT fill{left, cy - S(2), std::max(left + 1, fillRight), cy + S(2)};
-    FillRound(g, fill, S(2), enabled ? theme_.accent : theme_.textDisabled);
-
-    int cx = fillRight;
-    if (hover > 0.0f && enabled) {
-        SolidBrush glow(WithAlpha(theme_.accent, (BYTE)std::lround(60.0f * hover)));
-        g.FillEllipse(&glow, cx - knob / 2 - S(3), cy - knob / 2 - S(3), knob + S(6),
-                      knob + S(6));
-    }
-    SolidBrush knobBrush(enabled ? (hover > 0.5f ? theme_.accentHover : theme_.accent)
-                                 : theme_.textDisabled);
-    g.FillEllipse(&knobBrush, cx - knob / 2, cy - knob / 2, knob, knob);
-    SolidBrush ring(Rgb(255, 255, 255));
-    g.FillEllipse(&ring, cx - S(3), cy - S(3), S(6), S(6));
-}
-
-void App::StartAnimations() {
-    if (!lastAnimMs_) lastAnimMs_ = GetTickCount64();
-    SetTimer(hwnd_, kTimerAnim, 16, nullptr);
-}
-
-bool App::AnimationsActive() const {
-    if (themeT_ < 1.0f || pageT_ < 1.0f) return true;
-    for (int i = 0; i < SegCount; ++i) {
-        if (segInit_[i] && std::fabs(segAnim_[i] - segTarget_[i]) > 0.001f) return true;
-    }
-    for (const auto& entry : hoverAnim_) {
-        if (entry.second > 0.01f) return true;
-    }
-    return false;
-}
-
-void App::TickAnimations() {
-    UINT64 now = GetTickCount64();
-    float dt = lastAnimMs_ ? (float)(now - lastAnimMs_) / 1000.0f : 0.016f;
-    lastAnimMs_ = now;
-    dt = std::clamp(dt, 0.001f, 0.08f);
-    animDt_ = dt;
-
-    bool active = false;
-
-    if (themeT_ < 1.0f) {
-        themeT_ = std::min(1.0f, themeT_ + dt / 0.22f);
-        theme_ = LerpTheme(themeFrom_, themeTo_, EaseOutCubic(themeT_));
-        if (themeT_ >= 1.0f) ApplyDwmAttributes();
-        active = true;
-    }
-
-    if (pageT_ < 1.0f) {
-        pageT_ = std::min(1.0f, pageT_ + dt / 0.16f);
-        active = true;
-    }
-
-    // Hover fades: every control eases toward 1 while hovered and back to 0.
-    int target = (int)hover_.id;
-    if (target != (int)UiId::None && hoverAnim_.find(target) == hoverAnim_.end())
-        hoverAnim_[target] = 0.0f;
-    for (auto& entry : hoverAnim_) {
-        float goal = (entry.first == target) ? 1.0f : 0.0f;
-        float& v = entry.second;
-        if (v < goal)
-            v = std::min(goal, v + dt * 9.0f);
-        else if (v > goal)
-            v = std::max(goal, v - dt * 7.0f);
-        if (v > 0.01f || goal > 0.0f) active = true;
-    }
-    for (auto it = hoverAnim_.begin(); it != hoverAnim_.end();) {
-        if (it->second <= 0.005f && it->first != target)
-            it = hoverAnim_.erase(it);
-        else
-            ++it;
-    }
-
-    // Segment pills and switch knobs glide to their new position.
-    for (int i = 0; i < SegCount; ++i) {
-        if (!segInit_[i]) continue;
-        float& pos = segAnim_[i];
-        float delta = segTarget_[i] - pos;
-        if (std::fabs(delta) < 0.001f) {
-            pos = segTarget_[i];
-        } else {
-            pos += delta * std::min(1.0f, dt * 14.0f);
-            active = true;
-        }
-    }
-
-    if (!active) KillTimer(hwnd_, kTimerAnim);
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-float App::HoverT(UiId id) const {
-    auto it = hoverAnim_.find((int)id);
-    if (it == hoverAnim_.end()) return hover_.id == id ? 0.0f : 0.0f;
-    return it->second;
-}
-
-float App::SegPos(int slot, float target) {
-    if (slot < 0 || slot >= SegCount) return target;
-    if (!segInit_[slot]) {
-        segInit_[slot] = true;
-        segAnim_[slot] = target;
-        segTarget_[slot] = target;
-        return target;
-    }
-    segTarget_[slot] = target;
-    return segAnim_[slot];
-}
-
-void App::DrawPrimaryButton(Graphics& g, const RECT& rc, const std::wstring& text,
-                            const wchar_t* glyph, bool enabled, bool hovered, bool danger) {
-    Color fill = danger ? theme_.danger : theme_.accent;
-    if (!enabled)
-        fill = Mix(fill, theme_.windowBg, 0.40f);
-    else if (hovered)
-        fill = danger ? theme_.dangerHover : theme_.accentHover;
-    FillRound(g, rc, S(kRadiusButton), fill);
-
-    Color color = danger ? Rgb(255, 255, 255) : theme_.onAccent;
-    if (!enabled) color = WithAlpha(color, 160);
-
-    float textWidth = TextBounds(g, text, fontButton_.get()).Width;
-    float group = (glyph ? S(15) + S(8) : 0.0f) + textWidth;
-    float x = rc.left + ((rc.right - rc.left) - group) / 2.0f;
-    if (glyph) {
-        RECT iconRect{(LONG)x, rc.top, (LONG)(x + S(15)), rc.bottom};
-        DrawLabel(g, glyph, fontIconSmall_.get(), color, iconRect, StringAlignmentCenter);
-        x += S(15) + S(8);
-    }
-    RECT textRect{(LONG)x, rc.top, rc.right - S(8), rc.bottom};
-    DrawLabel(g, text, fontButton_.get(), color, textRect);
-}
-
-void App::DrawSecondaryButton(Graphics& g, const RECT& rc, const std::wstring& text,
-                              const wchar_t* glyph, bool enabled, bool hovered) {
-    Color fill = (enabled && hovered) ? theme_.controlBgHover : theme_.controlBg;
-    FillRound(g, rc, S(kRadiusButton), fill);
-    StrokeRound(g, rc, S(kRadiusButton),
-                (enabled && hovered) ? theme_.controlStrokeHover : theme_.controlStroke, S(1));
-
-    Color color = enabled ? theme_.textPrimary : theme_.textDisabled;
-    float textWidth = TextBounds(g, text, fontSmallStrong_.get()).Width;
-    float group = (glyph ? S(15) + S(6) : 0.0f) + textWidth;
-    float x = rc.left + ((rc.right - rc.left) - group) / 2.0f;
-    if (glyph) {
-        RECT iconRect{(LONG)x, rc.top, (LONG)(x + S(15)), rc.bottom};
-        DrawLabel(g, glyph, fontIconSmall_.get(), color, iconRect, StringAlignmentCenter);
-        x += S(15) + S(6);
-    }
-    RECT textRect{(LONG)x, rc.top, rc.right - S(8), rc.bottom};
-    DrawLabel(g, text, fontSmallStrong_.get(), color, textRect);
-}
-
-void App::PaintHeader(Graphics& g) {
-    if (appIcon_) {
-        g.DrawImage(appIcon_.get(),
-                    RectF((REAL)rcHeaderIcon_.left, (REAL)rcHeaderIcon_.top,
-                          (REAL)(rcHeaderIcon_.right - rcHeaderIcon_.left),
-                          (REAL)(rcHeaderIcon_.bottom - rcHeaderIcon_.top)));
-    }
-
-    DrawLabel(g, kWindowTitle, fontTitle_.get(), theme_.textPrimary, rcHeaderTitle_);
-    DrawLabel(g, L().subtitle, fontSubtitle_.get(), theme_.textSecondary, rcHeaderSub_);
-
-    FillRound(g, rcStatusPill_, (rcStatusPill_.bottom - rcStatusPill_.top) / 2,
-              theme_.dark ? Color(16, 255, 255, 255) : Color(10, 0, 0, 0));
-    StrokeRound(g, rcStatusPill_, (rcStatusPill_.bottom - rcStatusPill_.top) / 2,
-                theme_.cardStroke, S(1));
-
-    Color dot = theme_.success;
-    bool showDot = true;
-    std::wstring text = L().ready;
-    if (recording_) {
-        if (paused_) {
-            dot = theme_.warning;
-            text = L().paused;
-        } else {
-            dot = theme_.danger;
-            showDot = blinkOn_;
-            text = FormatString(L"%s %s", L().rec, FormatDuration(recorder_.ElapsedMs()).c_str());
-        }
-    } else if (starting_) {
-        dot = theme_.warning;
-        text = L().starting;
-    } else if (stopping_) {
-        dot = theme_.warning;
-        text = L().saving;
-    }
-
-    int cy = (rcStatusPill_.top + rcStatusPill_.bottom) / 2;
-    int cx = rcStatusPill_.left + S(14);
-    if (showDot) {
-        int r = S(4);
-        SolidBrush dotBrush(dot);
-        g.FillEllipse(&dotBrush, cx - r, cy - r, r * 2, r * 2);
-    }
-    RECT textRect{cx + S(10), rcStatusPill_.top, rcStatusPill_.right - S(10), rcStatusPill_.bottom};
-    DrawLabel(g, text, recording_ ? fontSmallStrong_.get() : fontSmall_.get(),
-              recording_ ? theme_.textPrimary : theme_.textSecondary, textRect);
-
-    SolidBrush divider(theme_.divider);
-    g.FillRectangle(&divider, rcDividerTop_.left, rcDividerTop_.top,
-                    rcDividerTop_.right - rcDividerTop_.left, 1);
-}
-
-void App::PaintTabs(Graphics& g) {
-    struct TabPaint {
-        RECT rc;
-        const wchar_t* text;
-        bool selected;
-        UiId id;
-    };
-    TabPaint tabs[3] = {
-        {rcTabRecord_, L().tabRecord, tab_ == Tab::Record, UiId::TabRecord},
-        {rcTabScene_, L().tabScene, tab_ == Tab::Scene, UiId::TabScene},
-        {rcTabSettings_, L().tabSettings, tab_ == Tab::Settings, UiId::TabSettings},
-    };
-
-    for (const TabPaint& tab : tabs) {
-        float fade = HoverT(tab.id);
-        Color color = tab.selected ? theme_.textPrimary
-                                   : (fade > 0.0f ? Mix(theme_.textSecondary,
-                                                        theme_.textPrimary, fade)
-                                                  : theme_.textSecondary);
-        if (fade > 0.01f && !tab.selected) {
-            RECT hover = tab.rc;
-            InflateRect(&hover, -S(4), -S(6));
-            FillRound(g, hover, S(6), WithAlpha(theme_.hover, (BYTE)std::lround(120.0f * fade)));
-        }
-        DrawLabel(g, tab.text, fontTab_.get(), color, tab.rc, StringAlignmentCenter);
-        if (tab.selected) {
-            float width = TextBounds(g, tab.text, fontTab_.get()).Width + S(20);
-            width = std::max(width, (float)S(24));
-            float cx = (tab.rc.left + tab.rc.right) / 2.0f;
-            RECT bar{(LONG)(cx - width / 2.0f), tab.rc.bottom - S(6), (LONG)(cx + width / 2.0f),
-                     tab.rc.bottom - S(3)};
-            FillRound(g, bar, S(2), theme_.accent);
-        }
-    }
-
-    SolidBrush divider(theme_.divider);
-    g.FillRectangle(&divider, rcTabBar_.left, rcTabBar_.bottom, rcTabBar_.right - rcTabBar_.left,
-                    1);
-}
-
-void App::PaintRecord(Graphics& g) {
-    SegItem source[3] = {
-        {L().sourceScreen, UiId::SourceScreen},
-        {L().sourceWindow, UiId::SourceWindow},
-        {L().sourceScene, UiId::SourceScene},
-    };
-    int sourceIndex = sceneMode_ ? 2 : (screenMode_ ? 0 : 1);
-    DrawSegmented(g, rcSourceSeg_, source, 3, sourceIndex, !recording_, SegSource);
-
-    if (!screenMode_ && !sceneMode_) {
-        bool enabled = !recording_;
-        float hover = HoverT(UiId::Refresh);
-        if (hover > 0.01f) FillRound(g, rcRefresh_, S(kRadiusControl),
-                                     WithAlpha(theme_.hover, (BYTE)std::lround(180.0f * hover)));
-        Color color = enabled ? (hover > 0.5f ? theme_.textPrimary : theme_.textSecondary)
-                              : theme_.textDisabled;
-        std::wstring label = L().refresh;
-        float textWidth = TextBounds(g, label, fontSmallStrong_.get()).Width;
-        float group = S(15) + S(6) + textWidth;
-        float x = rcRefresh_.left + ((rcRefresh_.right - rcRefresh_.left) - group) / 2.0f;
-        RECT iconRect{(LONG)x, rcRefresh_.top, (LONG)(x + S(15)), rcRefresh_.bottom};
-        DrawLabel(g, kGlyphRefresh, fontIconSmall_.get(), color, iconRect, StringAlignmentCenter);
-        RECT textRect{(LONG)(x + S(21)), rcRefresh_.top, rcRefresh_.right, rcRefresh_.bottom};
-        DrawLabel(g, label, fontSmallStrong_.get(), color, textRect);
-    }
-
-    int count = sceneMode_ ? (int)scene_.layers.size() : ItemCount();
-    std::wstring header;
-    if (sceneMode_)
-        header = FormatString(L().sceneSummaryFmt, count, SceneBackgroundName().c_str());
-    else if (screenMode_)
-        header = FormatString(L().monitorsFmt, (int)monitors_.size());
-    else
-        header = FormatString(L().windowsFmt, (int)windows_.size());
-    DrawLabel(g, header, fontSmall_.get(), theme_.textSecondary, rcListHeader_);
-
-    SIZE target = TargetSize();
-    std::wstring hint;
-    if (target.cx > 0 && target.cy > 0) {
-        UINT width = (UINT)target.cx & ~1u;
-        UINT height = (UINT)target.cy & ~1u;
-        UINT bitrate =
-            Recorder::ComputeBitrate(width, height, (UINT)fps_, highQuality_ ? Quality::High
-                                                                             : Quality::Standard);
-        hint = FormatString(L().targetFmt, width, height, bitrate / 1000000);
+        rcSceneRemove_ = {ix1 - S(32), iy, ix1, iy + S(32)};
+        rcLayerDown_ = {rcSceneRemove_.left - S(6) - S(32), iy, rcSceneRemove_.left - S(6),
+                        iy + S(32)};
+        rcLayerUp_ = {rcLayerDown_.left - S(6) - S(32), iy, rcLayerDown_.left - S(6), iy + S(32)};
+        rcSceneEmpty_ = RECT{};
     } else {
-        hint = L().noTarget;
+        rcSceneOpacityLabel_ = rcSceneOpacity_ = rcSceneKeyLabel_ = rcSceneKey_ =
+            rcSceneAudio_ = rcSceneRemove_ = rcLayerDown_ = rcLayerUp_ = RECT{};
+        rcSceneEmpty_ = {ix0, iy, ix1, iy + S(60)};
     }
-    RECT hintRect{rcListHeader_.left + S(140), rcListHeader_.top, rcListHeader_.right,
-                  rcListHeader_.bottom};
-    DrawLabel(g, hint, fontSmall_.get(), theme_.textTertiary, hintRect, StringAlignmentFar);
-
-    DrawCard(g, rcList_);
-
-    int cy = (rcList_.top + rcList_.bottom) / 2;
-    if (count == 0) {
-        if (sceneMode_) {
-            RECT title{rcList_.left + S(24), cy - S(40), rcList_.right - S(24), cy - S(4)};
-            RECT hint2{rcList_.left + S(24), cy, rcList_.right - S(24), cy + S(28)};
-            DrawLabel(g, scene_.HasBackground() ? L().sceneEmpty : L().sceneNoBg,
-                      fontBody_.get(), theme_.textSecondary, title, StringAlignmentCenter,
-                      StringTrimmingEllipsisCharacter, true);
-            DrawLabel(g, L().sceneHint, fontSmall_.get(), theme_.textTertiary, hint2,
-                      StringAlignmentCenter);
-        } else if (screenMode_) {
-            RECT rc{rcList_.left + S(20), cy - S(10), rcList_.right - S(20), cy + S(10)};
-            DrawLabel(g, L().noMonitors, fontBody_.get(), theme_.textSecondary, rc,
-                      StringAlignmentCenter);
-        } else {
-            RECT title{rcList_.left + S(20), cy - S(22), rcList_.right - S(20), cy};
-            RECT hint2{rcList_.left + S(20), cy, rcList_.right - S(20), cy + S(22)};
-            DrawLabel(g, L().noWindows, fontBody_.get(), theme_.textSecondary, title,
-                      StringAlignmentCenter);
-            DrawLabel(g, L().noWindowsHint, fontSmall_.get(), theme_.textTertiary, hint2,
-                      StringAlignmentCenter);
-        }
-    } else {
-        int visible = VisibleRows();
-        int scrollMax = std::max(0, count - visible);
-        listScroll_ = std::clamp(listScroll_, 0, scrollMax);
-
-        int rowH = S(kRowHeight);
-        int rowTop = rcList_.top + S(4);
-        int rowRight = rcList_.right - S(12);
-
-        g.SetClip(RectF((REAL)rcList_.left, (REAL)rcList_.top, (REAL)(rcList_.right - rcList_.left),
-                        (REAL)(rcList_.bottom - rcList_.top)));
-
-        for (int i = listScroll_; i < std::min(count, listScroll_ + visible); ++i) {
-            int index = i - listScroll_;
-            RECT row{rcList_.left + S(4), rowTop + index * rowH, rowRight,
-                     rowTop + index * rowH + rowH - S(2)};
-
-            bool selected = sceneMode_
-                                ? (i == selectedLayer_)
-                                : (screenMode_ ? (i == selectedMonitor_)
-                                               : (windows_[i].hwnd == selectedWindow_));
-            bool hovered = hover_.id == UiId::List && hover_.row == i && !recording_;
-
-            if (selected) {
-                FillRound(g, row, S(6), theme_.accentSubtle);
-                StrokeRound(g, row, S(6), theme_.accentBorder, S(1));
-            } else if (hovered) {
-                FillRound(g, row, S(6), theme_.hover);
-            }
-
-            int iconSize = S(26);
-            int iconX = row.left + S(11);
-            int iconY = (row.top + row.bottom) / 2 - iconSize / 2;
-            RECT iconRect{iconX, iconY, iconX + iconSize, iconY + iconSize};
-
-            std::wstring title;
-            std::wstring subtitle;
-            if (sceneMode_) {
-                const SceneLayer& layer = scene_.layers[i];
-                title = layer.title;
-                subtitle = FormatString(L"%s · %d%%",
-                                        layer.key == 0 ? L().keyOff
-                                                       : (layer.key == 1 ? L().keyGreen
-                                                                         : (layer.key == 2
-                                                                                ? L().keyMagenta
-                                                                                : L().keyBlue)),
-                                        (int)std::lround(layer.opacity * 100.0f));
-                if (layer.audio) subtitle += std::wstring(L"  ·  ") + L().sceneAudioOn;
-                DrawLabel(g, kGlyphLayers, fontIconLarge_.get(),
-                          selected ? theme_.accent : theme_.textSecondary, iconRect,
-                          StringAlignmentCenter);
-            } else if (screenMode_) {
-                const MonitorEntry& monitor = monitors_[i];
-                title = monitor.name;
-                if (lang_ == Lang::En && title.rfind(L"Màn hình", 0) == 0)
-                    title = L"Display" + title.substr(8);
-                subtitle = FormatString(L"%d × %d", monitor.rect.right - monitor.rect.left,
-                                        monitor.rect.bottom - monitor.rect.top);
-                if (monitor.refreshRate > 1)
-                    subtitle += FormatString(L"  ·  %u Hz", monitor.refreshRate);
-                if (monitor.primary) subtitle += std::wstring(L"  ·  ") + L().primaryMonitor;
-                DrawLabel(g, kGlyphMonitor, fontIconLarge_.get(),
-                          selected ? theme_.accent : theme_.textSecondary, iconRect,
-                          StringAlignmentCenter);
-            } else {
-                const AppWindow& window = windows_[i];
-                title = window.title;
-                subtitle = window.process;
-                if (window.icon) {
-                    g.DrawImage(window.icon.get(),
-                                RectF((REAL)iconX, (REAL)iconY, (REAL)iconSize, (REAL)iconSize));
-                } else {
-                    FillRound(g, iconRect, S(6), theme_.hover);
-                    std::wstring letter = window.process.empty() ? L"?" : window.process.substr(0, 1);
-                    if (!letter.empty() && letter[0] >= L'a' && letter[0] <= L'z')
-                        letter[0] = (wchar_t)(letter[0] - L'a' + L'A');
-                    DrawLabel(g, letter, fontSmallStrong_.get(), theme_.textSecondary, iconRect,
-                              StringAlignmentCenter);
-                }
-            }
-
-            RECT titleRect{row.left + S(48), row.top + S(5), row.right - S(34), row.top + S(28)};
-            RECT subRect{row.left + S(48), row.top + S(26), row.right - S(34), row.top + S(44)};
-            Color rowTitle = recording_ ? theme_.textSecondary : theme_.textPrimary;
-            Color rowSub = recording_ ? theme_.textTertiary : theme_.textSecondary;
-            DrawLabel(g, title, selected ? fontBodyStrong_.get() : fontBody_.get(), rowTitle,
-                      titleRect);
-            DrawLabel(g, subtitle, fontSmall_.get(), rowSub, subRect);
-
-            if (selected) {
-                RECT check{row.right - S(28), row.top, row.right - S(8), row.bottom};
-                DrawLabel(g, kGlyphCheck, fontIconSmall_.get(), theme_.accent, check,
-                          StringAlignmentCenter);
-            }
-        }
-        g.ResetClip();
-
-        if (count > visible) {
-            int trackTop = rcList_.top + S(8);
-            int trackBottom = rcList_.bottom - S(8);
-            int trackHeight = trackBottom - trackTop;
-            int thumbHeight = std::max(S(24), trackHeight * visible / count);
-            int available = std::max(1, trackHeight - thumbHeight);
-            int thumbTop = trackTop + (scrollMax > 0 ? available * listScroll_ / scrollMax : 0);
-            RECT track{rcList_.right - S(8), trackTop, rcList_.right - S(5), trackBottom};
-            FillRound(g, track, S(2), Color(0, 0, 0, 0));
-            RECT thumb{track.left, thumbTop, track.right, thumbTop + thumbHeight};
-            FillRound(g, thumb, S(2), WithAlpha(theme_.textTertiary, 150));
-        }
-    }
-
-    if (sceneMode_) {
-        DrawSecondaryButton(g, rcSceneEdit_, L().sceneEdit, kGlyphEdit, !recording_,
-                            HoverT(UiId::SceneEdit) > 0.2f && !recording_);
-    }
-
-    RECT audioLabel{rcAudioRow_.left, rcAudioRow_.top, rcAudioRow_.left + S(90), rcAudioRow_.bottom};
-    DrawLabel(g, L().audio, fontBody_.get(),
-              recording_ ? theme_.textDisabled : theme_.textPrimary, audioLabel);
-
-    int audioCount = AudioOptionCount();
-    SegItem audio[4];
-    for (int i = 0; i < audioCount; ++i) {
-        audio[i] = AudioSegmentItem(i);
-    }
-    DrawSegmented(g, rcAudioSeg_, audio, audioCount, AudioSelectedIndex(), !recording_, SegAudio);
 }
 
-void App::PaintScene(Graphics& g) {
-    bool enabled = !recording_ && !stopping_;
+void App::LayoutSourceMenu() {
+    int count = (int)menuRows_.size();
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    int header = S(42);
+    int rowH = S(kRowHeight);
+    int top = rcSource_.bottom + S(8);
+    int maxBottom = client.bottom - S(10);
+    int maxH = std::max(S(120), maxBottom - top);
+    int maxRows = std::max(2, (maxH - header - S(4)) / rowH);
+    int visible = std::min(std::max(count, 1), maxRows);
+    int height = header + visible * rowH + S(4);
+    rcMenu_ = {rcSource_.left, top, rcSource_.right, top + height};
+    rcMenuHeader_ = {rcMenu_.left + S(14), rcMenu_.top + S(6), rcMenu_.right - S(50),
+                     rcMenu_.top + S(36)};
+    rcMenuRefresh_ = {rcMenu_.right - S(40), rcMenu_.top + S(5), rcMenu_.right - S(8),
+                      rcMenu_.top + S(37)};
+    rcMenuList_ = {rcMenu_.left + S(6), rcMenu_.top + header, rcMenu_.right - S(6),
+                   rcMenu_.top + header + visible * rowH};
 
-    // Background picker row.
-    RECT bgLabel{rcSceneBgRow_.left, rcSceneBgRow_.top, rcSceneBgBox_.left - S(12),
-                 rcSceneBgRow_.bottom};
-    DrawLabel(g, L().sceneBg, fontBody_.get(), theme_.textPrimary, bgLabel);
-
-    bool bgHover = hover_.id == UiId::SceneBgBox;
-    FillRound(g, rcSceneBgBox_, S(kRadiusControl), theme_.controlBg);
-    StrokeRound(g, rcSceneBgBox_, S(kRadiusControl),
-                bgHover ? theme_.controlStrokeHover : theme_.controlStroke, S(1));
-    RECT bgGlyph{rcSceneBgBox_.left + S(10), rcSceneBgBox_.top, rcSceneBgBox_.left + S(30),
-                 rcSceneBgBox_.bottom};
-    DrawLabel(g, scene_.monitorBackground ? kGlyphMonitor : kGlyphWindow, fontIconSmall_.get(),
-              theme_.textSecondary, bgGlyph, StringAlignmentCenter);
-    RECT bgText{rcSceneBgBox_.left + S(35), rcSceneBgBox_.top, rcSceneBgBox_.right - S(10),
-                rcSceneBgBox_.bottom};
-    DrawLabel(g, SceneBackgroundName(), fontSmall_.get(),
-              scene_.HasBackground() ? theme_.textSecondary : theme_.textTertiary, bgText,
-              StringAlignmentNear, StringTrimmingEllipsisPath);
-    DrawSecondaryButton(g, rcSceneBgBtn_, L().change, nullptr, enabled,
-                        enabled && HoverT(UiId::SceneBgBox) > 0.2f);
-
-    // Composed scene preview.
-    FillRound(g, rcSceneCanvas_, S(kRadiusCard), Rgb(8, 8, 10));
-    StrokeRound(g, rcSceneCanvas_, S(kRadiusCard), theme_.cardStroke, S(1));
-    PaintSceneCanvas(g);
-
-    RECT hint{rcSceneCanvas_.left + S(12), rcSceneCanvas_.bottom - S(22),
-              rcSceneCanvas_.right - S(12), rcSceneCanvas_.bottom - S(4)};
-    if (!scene_.HasBackground())
-        DrawLabel(g, L().sceneNoBg, fontSmall_.get(), theme_.textTertiary, hint,
-                  StringAlignmentCenter);
-    else if (!scene_.layers.empty())
-        DrawLabel(g, L().sceneHint, fontSmall_.get(), theme_.textTertiary, hint,
-                  StringAlignmentCenter);
-
-    const SceneLayer* layer = selectedLayer_ >= 0 && selectedLayer_ < (int)scene_.layers.size()
-                                  ? &scene_.layers[selectedLayer_]
-                                  : nullptr;
-    bool hasLayer = layer != nullptr;
-
-    // Opacity of the selected layer.
-    RECT opLabel{contentX_, rcSceneOpacity_.top, rcSceneOpacity_.left - S(12),
-                 rcSceneOpacity_.bottom};
-    DrawLabel(g, L().sceneOpacity, fontBody_.get(),
-              hasLayer ? theme_.textPrimary : theme_.textDisabled, opLabel);
-    DrawSlider(g, rcSceneOpacity_, hasLayer ? layer->opacity : 0.0f, enabled && hasLayer,
-               HoverT(UiId::SceneOpacity));
-    RECT opValue{rcSceneOpacity_.right + S(8), rcSceneOpacity_.top, rcSceneOpacity_.right + S(54),
-                 rcSceneOpacity_.bottom};
-    DrawLabel(g,
-              hasLayer ? FormatString(L"%d%%", (int)std::lround(layer->opacity * 100.0f)) : L"—",
-              fontSmall_.get(), theme_.textTertiary, opValue);
-
-    // Chroma key of the selected layer.
-    RECT keyLabel{rcSceneKey_.left, rcSceneKey_.top, rcSceneKey_.left + S(86),
-                  rcSceneKey_.bottom};
-    DrawLabel(g, L().sceneKey, fontBody_.get(),
-              hasLayer ? theme_.textPrimary : theme_.textDisabled, keyLabel);
-    RECT keySeg{rcSceneKey_.left + S(92), rcSceneKey_.top, rcSceneKey_.right, rcSceneKey_.bottom};
-    SegItem keys[4] = {
-        {L().keyOff, UiId::SceneKey},
-        {L().keyGreen, UiId::SceneKey},
-        {L().keyMagenta, UiId::SceneKey},
-        {L().keyBlue, UiId::SceneKey},
-    };
-    DrawSegmented(g, keySeg, keys, 4, hasLayer ? std::clamp(layer->key, 0, 3) : 0,
-                  enabled && hasLayer, SegSceneKey);
-
-    // Per-layer audio switch.
-    RECT audioLabel{rcSceneAudio_.left, rcSceneAudio_.top, rcSceneAudio_.right - S(50),
-                    rcSceneAudio_.bottom};
-    DrawLabel(g, L().sceneAudio, fontBody_.get(),
-              hasLayer ? theme_.textPrimary : theme_.textDisabled, audioLabel);
-    RECT audioSwitch{rcSceneAudio_.right - S(44), rcSceneAudio_.top + S(2),
-                     rcSceneAudio_.right, rcSceneAudio_.top + S(26)};
-    DrawSwitch(g, audioSwitch, hasLayer && layer->audio, enabled && hasLayer,
-               HoverT(UiId::SceneAudio), SegSceneAudio);
-
-    // Layer count + bottom actions.
-    RECT countRect{contentX_, rcSceneClear_.top, rcSceneClear_.left - S(12),
-                   rcSceneClear_.bottom};
-    DrawLabel(g, FormatString(L().sceneLayersFmt, (int)scene_.layers.size()), fontSmall_.get(),
-              theme_.textSecondary, countRect);
-    DrawSecondaryButton(g, rcSceneClear_, L().sceneClear, kGlyphDelete,
-                        enabled && !scene_.layers.empty(), HoverT(UiId::SceneClear) > 0.2f);
-    DrawSecondaryButton(g, rcSceneAdd_, L().sceneAdd, kGlyphAdd, enabled,
-                        HoverT(UiId::SceneAdd) > 0.2f);
-    DrawSecondaryButton(g, rcSceneRemove_, L().sceneRemove, kGlyphDelete, enabled && hasLayer,
-                        HoverT(UiId::SceneRemove) > 0.2f);
-}
-
-void App::PaintSceneCanvas(Graphics& g) {
-    if (sceneView_.right <= sceneView_.left || sceneView_.bottom <= sceneView_.top) return;
-
-    g.SetClip(RectF((REAL)rcSceneCanvas_.left, (REAL)rcSceneCanvas_.top,
-                    (REAL)(rcSceneCanvas_.right - rcSceneCanvas_.left),
-                    (REAL)(rcSceneCanvas_.bottom - rcSceneCanvas_.top)));
-
-    {
-        std::lock_guard<std::mutex> lock(previewFrameMutex_);
-        if (previewBitmap_) {
-            g.DrawImage(previewBitmap_.get(), ToRectF(sceneView_));
-        } else {
-            RectF view = ToRectF(sceneView_);
-            LinearGradientBrush gradient(view, Rgb(48, 40, 78), Rgb(15, 15, 21),
-                                         LinearGradientModeBackwardDiagonal);
-            g.FillRectangle(&gradient, view);
-            if (demoMode_) {
-                DrawLabel(g, SceneBackgroundName(), fontBodyStrong_.get(),
-                          WithAlpha(Rgb(255, 255, 255), 130), sceneView_,
-                          StringAlignmentCenter);
-            } else {
-                DrawLabel(g, scene_.HasBackground() ? L().starting : L().sceneNoBg,
-                          fontSmall_.get(), theme_.textTertiary, sceneView_,
-                          StringAlignmentCenter);
-            }
-        }
-    }
-
-    for (int i = 0; i < (int)scene_.layers.size(); ++i) {
-        RECT rc = LayerRectOnCanvas(scene_.layers[i]);
-        if (rc.right <= rc.left || rc.bottom <= rc.top) continue;
-        bool selected = i == selectedLayer_;
-        StrokeRound(g, rc, S(3), selected ? theme_.accent : WithAlpha(Rgb(255, 255, 255), 110),
-                    S(selected ? 2 : 1));
-        if (!selected) continue;
-
-        std::wstring title = scene_.layers[i].title;
-        float width = TextBounds(g, title, fontSmallStrong_.get()).Width + S(12);
-        width = std::min(width, (float)(rc.right - rc.left));
-        RECT chip{rc.left, rc.top - S(20), rc.left + (LONG)std::lround(width), rc.top - S(2)};
-        FillRound(g, chip, S(3), theme_.accent);
-        RECT chipText = chip;
-        chipText.left += S(6);
-        DrawLabel(g, title, fontSmallStrong_.get(), theme_.onAccent, chipText);
-
-        int size = S(9);
-        POINT corners[4] = {{rc.left, rc.top}, {rc.right, rc.top}, {rc.right, rc.bottom},
-                            {rc.left, rc.bottom}};
-        for (const POINT& p : corners) {
-            RECT h{p.x - size / 2, p.y - size / 2, p.x - size / 2 + size, p.y - size / 2 + size};
-            FillRound(g, h, S(2), Rgb(255, 255, 255));
-            StrokeRound(g, h, S(2), theme_.accent, S(1));
-        }
-    }
-    g.ResetClip();
-}
-
-void App::PaintSettings(Graphics& g) {
-    auto section = [&](const RECT& row, const wchar_t* label) {
-        RECT rc{row.left, row.top - S(22), row.right, row.top - S(4)};
-        DrawLabel(g, label, fontSection_.get(), theme_.textSecondary, rc);
-    };
-    section(rcSetThemeRow_, L().sectionAppearance);
-    section(rcSetAudioRow_, L().sectionRecording);
-    section(rcSetLogRow_, L().sectionAbout);
-
-    SegItem themeItems[3] = {
-        {L().themeSystem, UiId::SetThemeSystem},
-        {L().themeLight, UiId::SetThemeLight},
-        {L().themeDark, UiId::SetThemeDark},
-    };
-    int themeIndex = themeMode_ == ThemeMode::System ? 0 : (themeMode_ == ThemeMode::Light ? 1 : 2);
-    DrawOptionRow(g, rcSetThemeRow_, L().theme, rcThemeSeg_);
-    DrawSegmented(g, rcThemeSeg_, themeItems, 3, themeIndex, true, SegTheme);
-
-    SegItem langItems[2] = {
-        {L().languageVi, UiId::SetLangVi},
-        {L().languageEn, UiId::SetLangEn},
-    };
-    DrawOptionRow(g, rcSetLangRow_, L().language, rcLangSeg_);
-    DrawSegmented(g, rcLangSeg_, langItems, 2, lang_ == Lang::En ? 1 : 0, true, SegLang);
-
-    SegItem audioItems[3];
-    int audioCount = screenMode_ ? 2 : 3;
-    if (screenMode_) {
-        audioItems[0] = {L().audioSystem, UiId::AudioSystem};
-        audioItems[1] = {L().audioNone, UiId::AudioNone};
-    } else {
-        audioItems[0] = {L().audioApp, UiId::AudioApp};
-        audioItems[1] = {L().audioSystem, UiId::AudioSystem};
-        audioItems[2] = {L().audioNone, UiId::AudioNone};
-    }
-    int audioSelected = screenMode_ ? (audioMode_ == 2 ? 1 : 0) : std::min(audioMode_, 2);
-    DrawOptionRow(g, rcSetAudioRow_, L().audio, rcSetAudioSeg_);
-    DrawSegmented(g, rcSetAudioSeg_, audioItems, audioCount, audioSelected, !recording_,
-                  SegSettingsAudio);
-
-    SegItem fpsItems[2] = {
-        {L"30 FPS", UiId::Fps30},
-        {L"60 FPS", UiId::Fps60},
-    };
-    DrawOptionRow(g, rcSetFpsRow_, L().frameRate, rcSetFpsSeg_);
-    DrawSegmented(g, rcSetFpsSeg_, fpsItems, 2, fps_ == 60 ? 1 : 0, !recording_, SegFps);
-
-    SegItem qualityItems[2] = {
-        {L().qualityStandard, UiId::QualityStandard},
-        {L().qualityHigh, UiId::QualityHigh},
-    };
-    DrawOptionRow(g, rcSetQualityRow_, L().quality, rcSetQualitySeg_);
-    DrawSegmented(g, rcSetQualitySeg_, qualityItems, 2, highQuality_ ? 1 : 0, !recording_,
-                  SegQuality);
-
-    RECT folderLabel{rcSetFolderRow_.left, rcSetFolderRow_.top, rcSetFolderBox_.left - S(14),
-                     rcSetFolderRow_.bottom};
-    DrawLabel(g, L().saveFolder, fontBody_.get(), theme_.textPrimary, folderLabel);
-
-    bool folderHover = hover_.id == UiId::Folder;
-    FillRound(g, rcSetFolderBox_, S(kRadiusControl), theme_.controlBg);
-    StrokeRound(g, rcSetFolderBox_, S(kRadiusControl),
-                folderHover ? theme_.controlStrokeHover : theme_.controlStroke, S(1));
-    RECT folderGlyph{rcSetFolderBox_.left + S(10), rcSetFolderBox_.top,
-                     rcSetFolderBox_.left + S(28), rcSetFolderBox_.bottom};
-    DrawLabel(g, kGlyphFolder, fontIconSmall_.get(), theme_.textSecondary, folderGlyph,
-              StringAlignmentCenter);
-    RECT folderText{rcSetFolderBox_.left + S(33), rcSetFolderBox_.top, rcSetFolderBox_.right - S(10),
-                    rcSetFolderBox_.bottom};
-    DrawLabel(g, folder_, fontSmall_.get(), theme_.textSecondary, folderText, StringAlignmentNear,
-              StringTrimmingEllipsisPath);
-
-    DrawSecondaryButton(g, rcSetFolderBtn_, L().change, nullptr, true, folderHover);
-
-    RECT minLabel{rcSetMinimizeRow_.left, rcSetMinimizeRow_.top, rcSetToggle_.left - S(14),
-                  rcSetMinimizeRow_.top + S(24)};
-    DrawLabel(g, L().minimizeOnStart, fontBody_.get(), theme_.textPrimary, minLabel);
-    RECT minHint{rcSetMinimizeRow_.left, rcSetMinimizeRow_.top + S(22), rcSetToggle_.left - S(14),
-                 rcSetMinimizeRow_.bottom - S(2)};
-    DrawLabel(g, L().minimizeHint, fontSmall_.get(), theme_.textTertiary, minHint);
-    DrawSwitch(g, rcSetToggle_, minimizeOnStart_, true, HoverT(UiId::MinimizeToggle),
-               SegSwitchMinimize);
-
-    RECT trayLabel{rcSetTrayRow_.left, rcSetTrayRow_.top, rcSetTrayToggle_.left - S(14),
-                   rcSetTrayRow_.top + S(24)};
-    DrawLabel(g, L().closeToTray, fontBody_.get(), theme_.textPrimary, trayLabel);
-    RECT trayHint{rcSetTrayRow_.left, rcSetTrayRow_.top + S(22), rcSetTrayToggle_.left - S(14),
-                  rcSetTrayRow_.bottom - S(2)};
-    DrawLabel(g, L().closeToTrayHint, fontSmall_.get(), theme_.textTertiary, trayHint);
-    DrawSwitch(g, rcSetTrayToggle_, closeToTray_, true, HoverT(UiId::TrayToggle), SegSwitchTray);
-
-    RECT versionRect{rcSetLogRow_.left, rcSetLogRow_.top, rcSetLogBtn_.left - S(14),
-                     rcSetLogRow_.top + S(22)};
-    DrawLabel(g, FormatString(L().versionFmt, kVersion), fontBodyStrong_.get(), theme_.textPrimary,
-              versionRect);
-    RECT hotkeyRect{rcSetLogRow_.left, rcSetLogRow_.top + S(20), rcSetLogBtn_.left - S(14),
-                    rcSetLogRow_.bottom - S(2)};
-    DrawLabel(g, L().hotkeyInfo, fontSmall_.get(), theme_.textTertiary, hotkeyRect);
-    DrawSecondaryButton(g, rcSetLogBtn_, L().openLog, kGlyphDocument, true,
-                        HoverT(UiId::OpenLog) > 0.2f);
-}
-
-void App::PaintFooter(Graphics& g) {
-    SolidBrush divider(theme_.divider);
-    g.FillRectangle(&divider, rcDividerBottom_.left, rcDividerBottom_.top,
-                    rcDividerBottom_.right - rcDividerBottom_.left, 1);
-
-    if (tab_ == Tab::Record || tab_ == Tab::Scene) {
-        int statusCy = (rcStatus_.top + rcStatus_.bottom) / 2;
-        RECT statusRect = rcStatus_;
-        Color statusColor = theme_.textSecondary;
-        if (recording_) {
-            bool showDot = paused_ || blinkOn_;
-            if (showDot) {
-                int r = S(3);
-                SolidBrush dot(paused_ ? theme_.warning : theme_.danger);
-                g.FillEllipse(&dot, rcStatus_.left + S(1), statusCy - r, r * 2, r * 2);
-            }
-            statusRect.left += S(14);
-            statusColor = theme_.textPrimary;
-        } else if (stopping_) {
-            statusColor = theme_.textPrimary;
-        }
-        DrawLabel(g, statusText_, fontStatus_.get(), statusColor, statusRect);
-
-        bool openEnabled = !recording_ && !stopping_ && !folder_.empty();
-        DrawSecondaryButton(g, rcOpenFolder_, L().openFolder, kGlyphFolder, openEnabled,
-                            openEnabled && HoverT(UiId::OpenFolder) > 0.2f);
-
-        if (starting_) {
-            DrawPrimaryButton(g, rcStart_, L().startingButton, nullptr, false, false, false);
-        } else if (stopping_) {
-            DrawPrimaryButton(g, rcStart_, L().savingButton, nullptr, false, false, false);
-        } else if (recording_) {
-            DrawPrimaryButton(g, rcStart_, L().stop, kGlyphStop, true,
-                              HoverT(UiId::Start) > 0.2f, true);
-        } else {
-            DrawPrimaryButton(g, rcStart_, L().start, kGlyphPlay, true,
-                              HoverT(UiId::Start) > 0.2f, false);
-        }
-    } else {
-        DrawPrimaryButton(g, rcDone_, L().done, nullptr, true, HoverT(UiId::Done) > 0.2f, false);
-    }
+    int maxScroll = std::max(0, count - visible);
+    menuScroll_ = std::clamp(menuScroll_, 0, maxScroll);
 }
 
 void App::EnsureBackbuffer(HDC reference, int width, int height) {
@@ -2529,7 +2040,18 @@ void App::EnsureBackbuffer(HDC reference, int width, int height) {
     }
     memDC_ = CreateCompatibleDC(reference);
     if (!memDC_) return;
-    memBmp_ = CreateCompatibleBitmap(reference, width, height);
+    // A 32bpp DIB section instead of a device-dependent bitmap: GDI+ knows the
+    // exact pixel format, so ClearType and antialiasing render the same way on
+    // every GPU/driver combination.
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    memBmp_ = CreateDIBSection(reference, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!memBmp_) {
         DeleteDC(memDC_);
         memDC_ = nullptr;
@@ -2556,7 +2078,7 @@ void App::LoadSettings() {
     if (sceneMode_) screenMode_ = false;
     closeToTray_ = GetPrivateProfileIntW(L"ui", L"closeToTray", 1, settingsPath_.c_str()) != 0;
     audioMode_ = GetPrivateProfileIntW(L"general", L"audioMode", 0, settingsPath_.c_str());
-    if (audioMode_ < 0 || audioMode_ > 2) audioMode_ = 0;
+    if (audioMode_ < 0 || audioMode_ > 3) audioMode_ = 1;
     fps_ = GetPrivateProfileIntW(L"general", L"fps", 60, settingsPath_.c_str());
     if (fps_ != 30 && fps_ != 60) fps_ = 60;
     highQuality_ =
@@ -2581,6 +2103,29 @@ void App::LoadSettings() {
 
 void App::SaveSettings() {
     if (!settingsLoaded_ || settingsPath_.empty()) return;
+    // INI writes are file I/O (one open/scan/close per key). Doing them inside a
+    // click handler made the click feel heavy, so they are coalesced and written
+    // a fraction of a second later, or synchronously when the app exits.
+    settingsDirty_ = true;
+    if (!saveTimerRunning_) {
+        SetTimer(hwnd_, kTimerSave, 350, nullptr);
+        saveTimerRunning_ = true;
+    }
+}
+
+void App::FlushPendingWrites() {
+    if (settingsDirty_) {
+        settingsDirty_ = false;
+        WriteSettings();
+    }
+    if (sceneDirty_) {
+        sceneDirty_ = false;
+        WriteScene();
+    }
+}
+
+void App::WriteSettings() const {
+    if (!settingsLoaded_ || settingsPath_.empty()) return;
     WritePrivateProfileStringW(L"general", L"folder", folder_.c_str(), settingsPath_.c_str());
     WritePrivateProfileStringW(L"general", L"screenMode", screenMode_ ? L"1" : L"0",
                                settingsPath_.c_str());
@@ -2604,10 +2149,7 @@ void App::SaveSettings() {
                                settingsPath_.c_str());
     WritePrivateProfileStringW(L"general", L"sceneMode", sceneMode_ ? L"1" : L"0",
                                settingsPath_.c_str());
-    SaveScene();
 }
-
-// ---- Custom scene ---------------------------------------------------------
 
 void App::LoadScene() {
     if (settingsPath_.empty()) return;
@@ -2693,7 +2235,16 @@ void App::LoadScene() {
     selectedLayer_ = scene_.layers.empty() ? -1 : 0;
 }
 
-void App::SaveScene() const {
+void App::SaveScene() {
+    if (settingsPath_.empty()) return;
+    sceneDirty_ = true;
+    if (!saveTimerRunning_ && hwnd_) {
+        SetTimer(hwnd_, kTimerSave, 350, nullptr);
+        saveTimerRunning_ = true;
+    }
+}
+
+void App::WriteScene() const {
     if (settingsPath_.empty()) return;
     auto put = [this](const std::wstring& key, const std::wstring& value) {
         WritePrivateProfileStringW(L"scene", key.c_str(), value.c_str(), settingsPath_.c_str());
@@ -2842,10 +2393,27 @@ void App::PushSceneToRecorder() {
     if (recording_ && recorder_.IsRecording()) recorder_.UpdateScene(scene_);
 }
 
+// The scene editor builds its background/layer menus from the same list the
+// home screen keeps refreshed off the UI thread. Enumerating every window here
+// used to stall the menu open (and could wait on a hung app), so prefer the
+// cached list and only fall back to a direct scan when it is still empty.
+std::vector<AppWindow> App::SceneWindowChoices() {
+    std::vector<AppWindow> windows;
+    if (windows_.empty()) {
+        windows = EnumerateAppWindows(hwnd_);
+    } else {
+        windows.reserve(windows_.size());
+        for (const auto& window : windows_) {
+            if (IsWindow(window.hwnd)) windows.push_back(window);
+        }
+    }
+    return windows;
+}
+
 void App::ChooseSceneBackground() {
     if (recording_ || stopping_) return;
     auto monitors = EnumerateMonitors();
-    auto windows = EnumerateAppWindows(hwnd_);
+    auto windows = SceneWindowChoices();
 
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -2907,7 +2475,7 @@ void App::ChooseSceneBackground() {
 
 void App::AddSceneLayer() {
     if (recording_ || stopping_) return;
-    auto windows = EnumerateAppWindows(hwnd_);
+    auto windows = SceneWindowChoices();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     std::vector<AppWindow> choices;
@@ -2979,7 +2547,22 @@ void App::RemoveSelectedLayer() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-// ---- Live scene preview ---------------------------------------------------
+void App::MoveSelectedLayer(int delta) {
+    if (recording_ || stopping_) return;
+    int index = SelectedLayerIndex();
+    int target = index + delta;
+    if (index < 0 || target < 0 || target >= (int)scene_.layers.size()) return;
+    std::swap(scene_.layers[index], scene_.layers[target]);
+    selectedLayer_ = target;
+    int visible = std::max(1, (int)((rcLayerList_.bottom - rcLayerList_.top - S(4)) / S(44)));
+    if (selectedLayer_ < layerScroll_) layerScroll_ = selectedLayer_;
+    if (selectedLayer_ >= layerScroll_ + visible) layerScroll_ = selectedLayer_ - visible + 1;
+    layerScrollAnim_.target = (float)layerScroll_;
+    SaveScene();
+    SyncPreviewScene();
+    StartAnimations();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
 
 void App::UpdatePreview(bool force) {
     if (recording_ || stopping_ || !scene_.HasBackground()) {
@@ -2997,12 +2580,42 @@ void App::UpdatePreview(bool force) {
     }
 }
 
+void App::SyncPreviewScene() {
+    if (recording_ || stopping_ || !scene_.HasBackground()) {
+        StopPreview();
+        return;
+    }
+    SceneConfig copy;
+    {
+        std::lock_guard<std::mutex> lock(previewSceneMutex_);
+        previewScene_ = scene_;
+        copy = previewScene_;
+    }
+    if (previewRunning_) {
+        // Layout, opacity and stacking only alter the composition step. Feeding
+        // the new config keeps the running capture alive, so dragging a layer
+        // or moving it in the list no longer stops and restarts the preview.
+        previewPipeline_.UpdateConfig(copy);
+    } else {
+        StartPreview();
+    }
+}
+
 void App::StartPreview() {
     if (previewRunning_) return;
+    // Only a worker that failed during initialisation can still be joinable
+    // here; it has already returned, so the join is immediate.
     if (previewThread_.joinable()) previewThread_.join();
     previewRunning_ = true;
     previewPostMs_ = 0;
-    previewThread_ = std::thread([this] { PreviewLoop(); });
+    // The previous preview may still be tearing down a capture of a slow app.
+    // Hand that join to the new worker instead of freezing the editor while it
+    // opens; the worker only touches the shared D3D device once it is free.
+    std::thread previous = std::move(previewReaper_);
+    previewThread_ = std::thread([this, previous = std::move(previous)]() mutable {
+        if (previous.joinable()) previous.join();
+        PreviewLoop();
+    });
 }
 
 void App::RestartPreview() {
@@ -3121,7 +2734,19 @@ void App::PreviewLoop() {
 
 void App::StopPreview() {
     previewRunning_ = false;
-    if (previewThread_.joinable()) previewThread_.join();
+    if (previewThread_.joinable()) {
+        // Never join here: stopping a Windows Graphics Capture source can wait
+        // on the captured app, and that used to freeze the window (and its
+        // close button) for as long as the app took to answer. Chain the
+        // teardown onto the existing reaper so no thread is ever abandoned.
+        std::thread current = std::move(previewThread_);
+        std::thread earlier = std::move(previewReaper_);
+        previewReaper_ = std::thread(
+            [current = std::move(current), earlier = std::move(earlier)]() mutable {
+                if (current.joinable()) current.join();
+                if (earlier.joinable()) earlier.join();
+            });
+    }
     {
         std::lock_guard<std::mutex> lock(previewFrameMutex_);
         previewBitmap_.reset();
@@ -3130,8 +2755,6 @@ void App::StopPreview() {
     }
     previewPostMs_ = 0;
 }
-
-// ---- Notification area ----------------------------------------------------
 
 void App::CreateTray() {
     if (trayAdded_) return;
@@ -3174,18 +2797,24 @@ void App::DestroyTray() {
 
 void App::UpdateTrayTip() {
     if (!trayAdded_) return;
+    std::wstring tip;
+    if (recording_) {
+        tip = FormatString(L"EasyCapture — REC %s",
+                           FormatDuration(recorder_.ElapsedMs()).c_str());
+    } else {
+        tip = kWindowTitle;
+    }
+    // The tip is polled every few seconds; only talk to the shell when it
+    // actually changed.
+    if (tip == trayTipCache_) return;
+    trayTipCache_ = tip;
+
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd_;
     nid.uID = kTrayId;
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
-    if (recording_) {
-        std::wstring tip = FormatString(L"EasyCapture — REC %s",
-                                        FormatDuration(recorder_.ElapsedMs()).c_str());
-        wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
-    } else {
-        wcscpy_s(nid.szTip, kWindowTitle);
-    }
+    wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
@@ -3251,10 +2880,7 @@ void App::ShowTrayMenu(POINT pt) {
         break;
     case kTraySettings:
         ShowFromTray();
-        if (tab_ != Tab::Settings) {
-            tab_ = Tab::Settings;
-            OnTabChanged();
-        }
+        OpenSettings(true);
         break;
     case kTrayExit:
         ExitApplication();
@@ -3278,8 +2904,53 @@ void App::ExitApplication() {
     DestroyWindow(hwnd_);
 }
 
-bool App::RefreshWindowsOnly() {
+void App::RefreshSources(bool force) {
+    (void)force;
+    RefreshMonitors();
+    if (screenMode_) return;
     auto list = EnumerateAppWindows(hwnd_);
+    ApplyWindowList(std::move(list));
+    EnsureSelection();
+    if (sourceMenuOpen_) {
+        BuildSourceMenu();
+        LayoutSourceMenu();
+    }
+}
+
+void App::RefreshMonitors() {
+    monitors_ = EnumerateMonitors();
+    if (selectedMonitor_ >= (int)monitors_.size()) selectedMonitor_ = 0;
+    EnsureSelection();
+}
+
+// Window enumeration pokes foreign windows (icons, process names) and can take
+// hundreds of milliseconds on a busy desktop. It never runs on the UI thread
+// after startup; the result is applied when it arrives.
+void App::RequestSourceScan(bool force) {
+    if (screenMode_ || sceneMode_) return;
+    scanForce_ = scanForce_ || force;
+    if (scanBusy_.exchange(true)) {
+        scanAgain_ = true;
+        return;
+    }
+    if (scanThread_.joinable()) scanThread_.join();
+    scanThread_ = std::thread([this] { ScanWindowsAsync(); });
+}
+
+void App::ScanWindowsAsync() {
+    do {
+        scanAgain_ = false;
+        auto list = EnumerateAppWindows(hwnd_);
+        {
+            std::lock_guard<std::mutex> lock(scanMutex_);
+            scanWindows_ = std::move(list);
+        }
+        if (hwnd_) PostMessageW(hwnd_, WM_EC_SOURCES_READY, 0, 0);
+    } while (scanAgain_.load());
+    scanBusy_ = false;
+}
+
+void App::ApplyWindowList(std::vector<AppWindow>&& list) {
     bool changed = list.size() != windows_.size();
     if (!changed) {
         for (size_t i = 0; i < list.size(); ++i) {
@@ -3289,10 +2960,14 @@ bool App::RefreshWindowsOnly() {
             }
         }
     }
-    if (!changed) return false;
 
     HWND previous = selectedWindow_;
     windows_ = std::move(list);
+    if (!changed) {
+        EnsureSelection();
+        return;
+    }
+
     selectedWindow_ = nullptr;
     for (const auto& window : windows_) {
         if (window.hwnd == previous) {
@@ -3300,41 +2975,13 @@ bool App::RefreshWindowsOnly() {
             break;
         }
     }
-    if (!selectedWindow_ && !windows_.empty()) selectedWindow_ = windows_.front().hwnd;
-    int maxScroll = std::max(0, ItemCount() - VisibleRows());
-    listScroll_ = std::clamp(listScroll_, 0, maxScroll);
-    InvalidateRect(hwnd_, &rcList_, FALSE);
-    InvalidateRect(hwnd_, &rcListHeader_, FALSE);
-    return true;
-}
-
-void App::RefreshSources(bool force) {
-    monitors_ = EnumerateMonitors();
-    if (selectedMonitor_ >= (int)monitors_.size()) selectedMonitor_ = 0;
-    if (!screenMode_) {
-        auto list = EnumerateAppWindows(hwnd_);
-        bool changed = force || list.size() != windows_.size();
-        if (!changed) {
-            for (size_t i = 0; i < list.size(); ++i) {
-                if (list[i].hwnd != windows_[i].hwnd || list[i].title != windows_[i].title) {
-                    changed = true;
-                    break;
-                }
-            }
-        }
-        if (changed) {
-            HWND previous = selectedWindow_;
-            windows_ = std::move(list);
-            selectedWindow_ = nullptr;
-            for (const auto& window : windows_) {
-                if (window.hwnd == previous) {
-                    selectedWindow_ = previous;
-                    break;
-                }
-            }
-        }
-    }
     EnsureSelection();
+    if (sourceMenuOpen_) {
+        BuildSourceMenu();
+        LayoutSourceMenu();
+    }
+    UpdateStatusText();
+    if (view_ == View::Home) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void App::EnsureSelection() {
@@ -3357,136 +3004,6 @@ void App::EnsureSelection() {
         }
         if (!found) selectedWindow_ = windows_.empty() ? nullptr : windows_.front().hwnd;
     }
-}
-
-void App::SetupDemoData() {
-    // Neutral, made-up sources so the README screenshots never expose the
-    // window titles of whoever generated them.
-    auto makeIcon = [](const Color& bg, const wchar_t* letter) {
-        auto bitmap = std::make_shared<Bitmap>(64, 64, PixelFormat32bppARGB);
-        Graphics g(bitmap.get());
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        g.Clear(Color(0, 0, 0, 0));
-        FillRound(g, RectF(0, 0, 64, 64), 14.0f, bg);
-        FontFamily family(L"Segoe UI");
-        Font font(&family, 34.0f, FontStyleBold, UnitPixel);
-        SolidBrush brush(Rgb(255, 255, 255));
-        StringFormat format;
-        format.SetAlignment(StringAlignmentCenter);
-        format.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(letter, -1, &font, RectF(0, 0, 64, 64), &format, &brush);
-        return bitmap;
-    };
-
-    struct DemoWindow {
-        const wchar_t* title;
-        const wchar_t* process;
-        Color color;
-        const wchar_t* letter;
-    };
-    const DemoWindow demos[] = {
-        {L"Untitled - Notepad", L"notepad", Rgb(43, 124, 211), L"N"},
-        {L"YouTube - Microsoft Edge", L"msedge", Rgb(26, 155, 215), L"E"},
-        {L"Documents - File Explorer", L"explorer", Rgb(232, 166, 0), L"F"},
-        {L"Q4 Report - PowerPoint", L"POWERPNT", Rgb(210, 71, 38), L"P"},
-    };
-
-    windows_.clear();
-    for (int i = 0; i < (int)_countof(demos); ++i) {
-        AppWindow window;
-        window.hwnd = (HWND)(uintptr_t)(0xEC0000 + i + 1);
-        window.pid = 4000 + i;
-        window.title = demos[i].title;
-        window.process = demos[i].process;
-        window.icon = makeIcon(demos[i].color, demos[i].letter);
-        windows_.push_back(std::move(window));
-    }
-    selectedWindow_ = windows_.front().hwnd;
-    screenMode_ = false;
-    audioMode_ = 0;
-    listScroll_ = 0;
-    folder_ = L"D:\\Recordings";
-}
-
-void App::OnTabChanged() {
-    listScroll_ = 0;
-    if (tab_ == Tab::Record) {
-        if (screenMode_) {
-            if (audioMode_ == 0) audioMode_ = 1;
-            monitors_ = EnumerateMonitors();
-            EnsureSelection();
-        } else if (!sceneMode_) {
-            RefreshSources(true);
-        }
-    }
-    if (tab_ == Tab::Scene) {
-        if (scene_.monitorBackground || !scene_.HasBackground()) {
-            monitors_ = EnumerateMonitors();
-            if (scene_.monitorIndex >= (int)monitors_.size()) scene_.monitorIndex = 0;
-        }
-        UpdatePreview(true);
-    } else {
-        StopPreview();
-    }
-    // Page transition: fade the new content in.
-    if (!previewMode_) {
-        pageT_ = 0.0f;
-        StartAnimations();
-    }
-    Layout();
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-int App::VisibleRows() const {
-    int available = (rcList_.bottom - rcList_.top) - S(8);
-    return std::max(1, available / S(kRowHeight));
-}
-
-int App::ItemCount() const {
-    if (sceneMode_) return (int)scene_.layers.size();
-    return screenMode_ ? (int)monitors_.size() : (int)windows_.size();
-}
-
-int App::AudioOptionCount() const {
-    if (sceneMode_) return 4;
-    return screenMode_ ? 2 : 3;
-}
-
-int App::AudioOptionMode(int index) const {
-    if (sceneMode_) {
-        // 0 = scene audio, 1 = system, 2 = both, 3 = none.
-        static const int modes[4] = {0, 1, 3, 2};
-        return (index >= 0 && index < 4) ? modes[index] : 2;
-    }
-    if (screenMode_) return index == 0 ? 1 : 2;
-    return index;
-}
-
-SegItem App::AudioSegmentItem(int index) const {
-    int mode = AudioOptionMode(index);
-    switch (mode) {
-    case 0:
-        return {sceneMode_ ? L().sceneAudio : L().audioApp, UiId::AudioApp};
-    case 1:
-        return {L().audioSystem, UiId::AudioSystem};
-    case 3:
-        return {L().audioBoth, UiId::AudioBoth};
-    default:
-        return {L().audioNone, UiId::AudioNone};
-    }
-}
-
-int App::AudioSelectedIndex() const {
-    for (int i = 0; i < AudioOptionCount(); ++i) {
-        if (AudioOptionMode(i) == audioMode_) return i;
-    }
-    return 0;
-}
-
-int App::AudioDisplaySelected() const {
-    if (tab_ == Tab::Settings) return audioMode_ < 0 || audioMode_ > 2 ? 0 : audioMode_;
-    return AudioSelectedIndex();
 }
 
 SIZE App::TargetSize() const {
@@ -3577,7 +3094,7 @@ void App::UpdateStatusText() {
     } else if (!lastFile_.empty()) {
         statusText_ = FormatString(L().savedFmt, FileNameOf(lastFile_).c_str());
     } else {
-        statusText_ = L().hintIdle;
+        statusText_ = L().ready;
     }
 }
 
@@ -3596,670 +3113,6 @@ void App::UpdateTitle() {
     SetWindowTextW(hwnd_, title.c_str());
 }
 
-void App::UpdateHover(Hit hit) {
-    if (hit.id == hover_.id && hit.row == hover_.row) return;
-    hover_ = hit;
-    StartAnimations();
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-int App::SegmentIndex(const RECT& rc, int count, POINT pt) const {
-    if (count <= 0) return 0;
-    int width = rc.right - rc.left;
-    if (width <= 0) return 0;
-    int index = (pt.x - rc.left) * count / width;
-    return std::clamp(index, 0, count - 1);
-}
-
-Hit App::HitTest(POINT pt) const {
-    if (PtInRect(&rcTabRecord_, pt)) return {UiId::TabRecord, -1};
-    if (PtInRect(&rcTabScene_, pt)) return {UiId::TabScene, -1};
-    if (PtInRect(&rcTabSettings_, pt)) return {UiId::TabSettings, -1};
-
-    if (tab_ == Tab::Record) {
-        if (PtInRect(&rcSourceSeg_, pt)) {
-            int index = SegmentIndex(rcSourceSeg_, 3, pt);
-            return {index == 0 ? UiId::SourceScreen
-                               : (index == 1 ? UiId::SourceWindow : UiId::SourceScene),
-                    -1};
-        }
-        if (!screenMode_ && !sceneMode_ && PtInRect(&rcRefresh_, pt)) return {UiId::Refresh, -1};
-        if (sceneMode_ && PtInRect(&rcSceneEdit_, pt)) return {UiId::SceneEdit, -1};
-        if (PtInRect(&rcList_, pt)) {
-            int rowH = S(kRowHeight);
-            int top = rcList_.top + S(4);
-            if (pt.y >= top && pt.x <= rcList_.right - S(12)) {
-                int index = listScroll_ + (pt.y - top) / rowH;
-                int count = ItemCount();
-                if (index >= 0 && index < count && index < listScroll_ + VisibleRows())
-                    return {UiId::List, index};
-            }
-            return {UiId::List, -1};
-        }
-        if (PtInRect(&rcAudioSeg_, pt)) {
-            int index = SegmentIndex(rcAudioSeg_, AudioOptionCount(), pt);
-            int mode = AudioOptionMode(index);
-            return {mode == 0 ? UiId::AudioApp
-                              : (mode == 1 ? UiId::AudioSystem
-                                           : (mode == 3 ? UiId::AudioBoth : UiId::AudioNone)),
-                    -1};
-        }
-        if (PtInRect(&rcOpenFolder_, pt)) return {UiId::OpenFolder, -1};
-        if (PtInRect(&rcStart_, pt)) return {UiId::Start, -1};
-    } else if (tab_ == Tab::Scene) {
-        if (PtInRect(&rcSceneBgBox_, pt) || PtInRect(&rcSceneBgBtn_, pt))
-            return {UiId::SceneBgBox, -1};
-        if (PtInRect(&rcSceneAdd_, pt)) return {UiId::SceneAdd, -1};
-        if (PtInRect(&rcSceneClear_, pt)) return {UiId::SceneClear, -1};
-        if (PtInRect(&rcSceneRemove_, pt)) return {UiId::SceneRemove, -1};
-        if (PtInRect(&rcSceneKey_, pt)) return {UiId::SceneKey, -1};
-        if (PtInRect(&rcSceneAudio_, pt)) return {UiId::SceneAudio, -1};
-        if (PtInRect(&rcSceneOpacity_, pt)) return {UiId::SceneOpacity, -1};
-        if (PtInRect(&rcSceneCanvas_, pt)) {
-            int layerIndex = -1;
-            if (PtInRect(&sceneView_, pt)) {
-                for (int i = (int)scene_.layers.size() - 1; i >= 0; --i) {
-                    RECT rc = LayerRectOnCanvas(scene_.layers[i]);
-                    bool onHandle = false;
-                    for (int corner = 0; corner < 4; ++corner) {
-                        RECT handle = LayerHandle(i, corner);
-                        if (PtInRect(&handle, pt)) onHandle = true;
-                    }
-                    if (onHandle || PtInRect(&rc, pt)) {
-                        layerIndex = i;
-                        break;
-                    }
-                }
-            }
-            return {UiId::SceneCanvas, layerIndex};
-        }
-        if (PtInRect(&rcOpenFolder_, pt)) return {UiId::OpenFolder, -1};
-        if (PtInRect(&rcStart_, pt)) return {UiId::Start, -1};
-    } else {
-        if (PtInRect(&rcThemeSeg_, pt)) {
-            int index = SegmentIndex(rcThemeSeg_, 3, pt);
-            return {index == 0 ? UiId::SetThemeSystem
-                               : (index == 1 ? UiId::SetThemeLight : UiId::SetThemeDark),
-                    -1};
-        }
-        if (PtInRect(&rcLangSeg_, pt)) {
-            int index = SegmentIndex(rcLangSeg_, 2, pt);
-            return {index == 0 ? UiId::SetLangVi : UiId::SetLangEn, -1};
-        }
-        if (PtInRect(&rcSetAudioSeg_, pt)) {
-            int count = screenMode_ ? 2 : 3;
-            int index = SegmentIndex(rcSetAudioSeg_, count, pt);
-            int mode = screenMode_ ? (index == 0 ? 1 : 2) : index;
-            return {mode == 0 ? UiId::AudioApp
-                              : (mode == 1 ? UiId::AudioSystem : UiId::AudioNone),
-                    -1};
-        }
-        if (PtInRect(&rcSetFpsSeg_, pt)) {
-            int index = SegmentIndex(rcSetFpsSeg_, 2, pt);
-            return {index == 0 ? UiId::Fps30 : UiId::Fps60, -1};
-        }
-        if (PtInRect(&rcSetQualitySeg_, pt)) {
-            int index = SegmentIndex(rcSetQualitySeg_, 2, pt);
-            return {index == 0 ? UiId::QualityStandard : UiId::QualityHigh, -1};
-        }
-        if (PtInRect(&rcSetFolderBox_, pt) || PtInRect(&rcSetFolderBtn_, pt))
-            return {UiId::Folder, -1};
-        if (PtInRect(&rcSetToggle_, pt)) return {UiId::MinimizeToggle, -1};
-        if (PtInRect(&rcSetTrayToggle_, pt)) return {UiId::TrayToggle, -1};
-        if (PtInRect(&rcSetLogBtn_, pt)) return {UiId::OpenLog, -1};
-        if (PtInRect(&rcDone_, pt)) return {UiId::Done, -1};
-    }
-    return {};
-}
-
-RECT App::RectOf(UiId id) const {
-    switch (id) {
-    case UiId::TabRecord:
-        return rcTabRecord_;
-    case UiId::TabScene:
-        return rcTabScene_;
-    case UiId::TabSettings:
-        return rcTabSettings_;
-    case UiId::SourceScreen:
-    case UiId::SourceWindow:
-    case UiId::SourceScene:
-        return rcSourceSeg_;
-    case UiId::Refresh:
-        return rcRefresh_;
-    case UiId::List:
-        return rcList_;
-    case UiId::AudioApp:
-    case UiId::AudioSystem:
-    case UiId::AudioBoth:
-    case UiId::AudioNone:
-        return tab_ == Tab::Record ? rcAudioSeg_ : rcSetAudioSeg_;
-    case UiId::SetThemeSystem:
-    case UiId::SetThemeLight:
-    case UiId::SetThemeDark:
-        return rcThemeSeg_;
-    case UiId::SetLangVi:
-    case UiId::SetLangEn:
-        return rcLangSeg_;
-    case UiId::Fps30:
-    case UiId::Fps60:
-        return rcSetFpsSeg_;
-    case UiId::QualityStandard:
-    case UiId::QualityHigh:
-        return rcSetQualitySeg_;
-    case UiId::Folder: {
-        RECT rc{rcSetFolderBox_.left, rcSetFolderBox_.top, rcSetFolderBtn_.right,
-                rcSetFolderBtn_.bottom};
-        return rc;
-    }
-    case UiId::MinimizeToggle:
-        return rcSetToggle_;
-    case UiId::TrayToggle:
-        return rcSetTrayToggle_;
-    case UiId::OpenLog:
-        return rcSetLogBtn_;
-    case UiId::OpenFolder:
-        return rcOpenFolder_;
-    case UiId::Start:
-        return rcStart_;
-    case UiId::Done:
-        return rcDone_;
-    case UiId::SceneEdit:
-        return rcSceneEdit_;
-    case UiId::SceneBgBox: {
-        RECT rc{rcSceneBgBox_.left, rcSceneBgBox_.top, rcSceneBgBtn_.right,
-                rcSceneBgBtn_.bottom};
-        return rc;
-    }
-    case UiId::SceneAdd:
-        return rcSceneAdd_;
-    case UiId::SceneClear:
-        return rcSceneClear_;
-    case UiId::SceneRemove:
-        return rcSceneRemove_;
-    case UiId::SceneOpacity:
-        return rcSceneOpacity_;
-    case UiId::SceneKey:
-        return rcSceneKey_;
-    case UiId::SceneAudio:
-        return rcSceneAudio_;
-    case UiId::SceneCanvas:
-        return rcSceneCanvas_;
-    default:
-        return RECT{};
-    }
-}
-
-std::vector<UiId> App::FocusOrder() const {
-    std::vector<UiId> order{UiId::TabRecord, UiId::TabScene, UiId::TabSettings};
-    if (tab_ == Tab::Record) {
-        order.push_back(UiId::SourceScreen);
-        if (!screenMode_ && !sceneMode_) order.push_back(UiId::Refresh);
-        order.push_back(UiId::List);
-        if (sceneMode_) order.push_back(UiId::SceneEdit);
-        order.push_back(UiId::AudioApp);
-        order.push_back(UiId::OpenFolder);
-        order.push_back(UiId::Start);
-    } else if (tab_ == Tab::Scene) {
-        order.push_back(UiId::SceneBgBox);
-        order.push_back(UiId::SceneCanvas);
-        order.push_back(UiId::SceneAdd);
-        order.push_back(UiId::SceneRemove);
-        order.push_back(UiId::SceneClear);
-        order.push_back(UiId::SceneOpacity);
-        order.push_back(UiId::SceneKey);
-        order.push_back(UiId::SceneAudio);
-        order.push_back(UiId::OpenFolder);
-        order.push_back(UiId::Start);
-    } else {
-        order.push_back(UiId::SetThemeSystem);
-        order.push_back(UiId::SetLangVi);
-        order.push_back(screenMode_ ? UiId::AudioSystem : UiId::AudioApp);
-        order.push_back(UiId::Fps30);
-        order.push_back(UiId::QualityStandard);
-        order.push_back(UiId::Folder);
-        order.push_back(UiId::MinimizeToggle);
-        order.push_back(UiId::TrayToggle);
-        order.push_back(UiId::OpenLog);
-        order.push_back(UiId::Done);
-    }
-    return order;
-}
-
-void App::MoveFocus(int direction) {
-    auto order = FocusOrder();
-    if (order.empty()) return;
-    int count = (int)order.size();
-    int index = -1;
-    for (int i = 0; i < count; ++i) {
-        if (order[i] == focused_) {
-            index = i;
-            break;
-        }
-    }
-    if (index < 0) index = direction > 0 ? -1 : 0;
-    index = ((index + direction) % count + count) % count;
-    focused_ = order[index];
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-void App::HandleArrowKey(int vk) {
-    if (focused_ == UiId::None) {
-        auto order = FocusOrder();
-        if (!order.empty()) focused_ = order[0];
-    }
-
-    if (focused_ == UiId::TabRecord || focused_ == UiId::TabScene ||
-        focused_ == UiId::TabSettings) {
-        int current = tab_ == Tab::Record ? 0 : (tab_ == Tab::Scene ? 1 : 2);
-        int next = current;
-        if (vk == VK_LEFT) next = std::max(0, current - 1);
-        else if (vk == VK_RIGHT) next = std::min(2, current + 1);
-        if (next == current) return;
-        tab_ = next == 0 ? Tab::Record : (next == 1 ? Tab::Scene : Tab::Settings);
-        focused_ = next == 0 ? UiId::TabRecord : (next == 1 ? UiId::TabScene : UiId::TabSettings);
-        OnTabChanged();
-        return;
-    }
-
-    if (focused_ == UiId::List) {
-        if (vk != VK_UP && vk != VK_DOWN) return;
-        int count = ItemCount();
-        if (count == 0) return;
-        int current = 0;
-        if (sceneMode_) {
-            current = std::max(0, SelectedLayerIndex());
-        } else if (screenMode_) {
-            current = selectedMonitor_;
-        } else {
-            for (int i = 0; i < count; ++i) {
-                if (windows_[i].hwnd == selectedWindow_) {
-                    current = i;
-                    break;
-                }
-            }
-        }
-        int next = std::clamp(current + (vk == VK_UP ? -1 : 1), 0, count - 1);
-        if (sceneMode_)
-            selectedLayer_ = next;
-        else if (screenMode_)
-            selectedMonitor_ = next;
-        else
-            selectedWindow_ = windows_[next].hwnd;
-        EnsureRowVisible(next);
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::SourceScreen || focused_ == UiId::SourceWindow ||
-        focused_ == UiId::SourceScene) {
-        int current = sceneMode_ ? 2 : (screenMode_ ? 0 : 1);
-        int next = current;
-        if (vk == VK_LEFT) next = std::max(0, current - 1);
-        else if (vk == VK_RIGHT) next = std::min(2, current + 1);
-        if (next == current) return;
-        sceneMode_ = next == 2;
-        screenMode_ = next == 0;
-        if (screenMode_ && audioMode_ == 0) audioMode_ = 1;
-        focused_ = next == 0 ? UiId::SourceScreen
-                             : (next == 1 ? UiId::SourceWindow : UiId::SourceScene);
-        OnTabChanged();
-        return;
-    }
-
-    if (focused_ == UiId::SceneCanvas) {
-        int index = SelectedLayerIndex();
-        if (index < 0) return;
-        if (vk != VK_LEFT && vk != VK_RIGHT && vk != VK_UP && vk != VK_DOWN) return;
-        float step = (GetKeyState(VK_SHIFT) & 0x8000) ? 0.02f : 0.005f;
-        NormRect& rect = scene_.layers[index].rect;
-        if (vk == VK_LEFT) rect.x -= step;
-        if (vk == VK_RIGHT) rect.x += step;
-        if (vk == VK_UP) rect.y -= step;
-        if (vk == VK_DOWN) rect.y += step;
-        rect.x = std::clamp(rect.x, 0.02f - rect.w, 0.98f);
-        rect.y = std::clamp(rect.y, 0.02f - rect.h, 0.98f);
-        SaveScene();
-        PushSceneToRecorder();
-        InvalidateRect(hwnd_, &rcSceneCanvas_, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::SceneOpacity || focused_ == UiId::SceneKey) {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return;
-        int index = SelectedLayerIndex();
-        if (index < 0) return;
-        if (focused_ == UiId::SceneOpacity) {
-            float value = scene_.layers[index].opacity + (vk == VK_RIGHT ? 0.05f : -0.05f);
-            scene_.layers[index].opacity = std::clamp(value, 0.05f, 1.0f);
-        } else {
-            int key = scene_.layers[index].key + (vk == VK_RIGHT ? 1 : -1);
-            scene_.layers[index].key = (key + 4) % 4;
-        }
-        SaveScene();
-        PushSceneToRecorder();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::SceneAudio) {
-        if (vk != VK_LEFT && vk != VK_RIGHT && vk != VK_UP && vk != VK_DOWN) return;
-        Activate(UiId::SceneAudio);
-        return;
-    }
-
-    if (focused_ == UiId::AudioApp || focused_ == UiId::AudioSystem ||
-        focused_ == UiId::AudioBoth || focused_ == UiId::AudioNone) {
-        if (vk != VK_UP && vk != VK_DOWN && vk != VK_LEFT && vk != VK_RIGHT) return;
-        int delta = (vk == VK_UP || vk == VK_LEFT) ? -1 : 1;
-        int count = tab_ == Tab::Record ? AudioOptionCount() : (screenMode_ ? 2 : 3);
-        int index = tab_ == Tab::Record
-                        ? AudioSelectedIndex()
-                        : (screenMode_ ? (audioMode_ == 2 ? 1 : 0) : audioMode_);
-        int next = std::clamp(index + delta, 0, count - 1);
-        if (tab_ == Tab::Record) {
-            audioMode_ = AudioOptionMode(next);
-        } else {
-            audioMode_ = screenMode_ ? (next == 0 ? 1 : 2) : next;
-        }
-        focused_ = audioMode_ == 0   ? UiId::AudioApp
-                   : audioMode_ == 1 ? UiId::AudioSystem
-                   : audioMode_ == 3 ? UiId::AudioBoth
-                                     : UiId::AudioNone;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::TrayToggle || focused_ == UiId::MinimizeToggle) {
-        if (vk == VK_LEFT || vk == VK_RIGHT) Activate(focused_);
-        return;
-    }
-
-    if (focused_ == UiId::Fps30 || focused_ == UiId::Fps60) {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return;
-        fps_ = vk == VK_LEFT ? 30 : 60;
-        focused_ = fps_ == 60 ? UiId::Fps60 : UiId::Fps30;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::QualityStandard || focused_ == UiId::QualityHigh) {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return;
-        highQuality_ = vk == VK_RIGHT;
-        focused_ = highQuality_ ? UiId::QualityHigh : UiId::QualityStandard;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::SetThemeSystem || focused_ == UiId::SetThemeLight ||
-        focused_ == UiId::SetThemeDark) {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return;
-        int value = themeMode_ == ThemeMode::System ? 0 : (themeMode_ == ThemeMode::Light ? 1 : 2);
-        value = std::clamp(value + (vk == VK_LEFT ? -1 : 1), 0, 2);
-        themeMode_ = value == 0 ? ThemeMode::System
-                                : (value == 1 ? ThemeMode::Light : ThemeMode::Dark);
-        focused_ = value == 0 ? UiId::SetThemeSystem
-                              : (value == 1 ? UiId::SetThemeLight : UiId::SetThemeDark);
-        SaveSettings();
-        ApplyTheme(true);
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (focused_ == UiId::SetLangVi || focused_ == UiId::SetLangEn) {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return;
-        lang_ = vk == VK_LEFT ? Lang::Vi : Lang::En;
-        focused_ = lang_ == Lang::En ? UiId::SetLangEn : UiId::SetLangVi;
-        SaveSettings();
-        UpdateStatusText();
-        UpdateHud();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-}
-
-void App::Activate(UiId id) {
-    if (stopping_) return;
-    if (recording_) {
-        switch (id) {
-        case UiId::SourceScreen:
-        case UiId::SourceWindow:
-        case UiId::SourceScene:
-        case UiId::Refresh:
-        case UiId::List:
-        case UiId::AudioApp:
-        case UiId::AudioSystem:
-        case UiId::AudioBoth:
-        case UiId::AudioNone:
-        case UiId::Fps30:
-        case UiId::Fps60:
-        case UiId::QualityStandard:
-        case UiId::QualityHigh:
-        case UiId::OpenFolder:
-        case UiId::SceneBgBox:
-        case UiId::SceneAdd:
-        case UiId::SceneClear:
-        case UiId::SceneRemove:
-        case UiId::SceneAudio:
-        case UiId::SceneOpacity:
-        case UiId::SceneKey:
-            return;
-        default:
-            break;
-        }
-    }
-
-    switch (id) {
-    case UiId::TabRecord:
-        if (tab_ != Tab::Record) {
-            tab_ = Tab::Record;
-            OnTabChanged();
-        }
-        break;
-    case UiId::TabScene:
-        if (tab_ != Tab::Scene) {
-            tab_ = Tab::Scene;
-            OnTabChanged();
-        }
-        break;
-    case UiId::TabSettings:
-        if (tab_ != Tab::Settings) {
-            tab_ = Tab::Settings;
-            OnTabChanged();
-        }
-        break;
-    case UiId::SourceScreen:
-        if (!screenMode_ || sceneMode_) {
-            screenMode_ = true;
-            sceneMode_ = false;
-            if (audioMode_ == 0) audioMode_ = 1;
-            OnTabChanged();
-        }
-        break;
-    case UiId::SourceWindow:
-        if (screenMode_ || sceneMode_) {
-            screenMode_ = false;
-            sceneMode_ = false;
-            OnTabChanged();
-        }
-        break;
-    case UiId::SourceScene:
-        if (!sceneMode_) {
-            sceneMode_ = true;
-            screenMode_ = false;
-            OnTabChanged();
-        }
-        break;
-    case UiId::SceneEdit:
-        if (!recording_ && tab_ != Tab::Scene) {
-            tab_ = Tab::Scene;
-            OnTabChanged();
-        }
-        break;
-    case UiId::SceneBgBox:
-        ChooseSceneBackground();
-        break;
-    case UiId::SceneAdd:
-        AddSceneLayer();
-        break;
-    case UiId::SceneClear:
-        if (!recording_ && !scene_.layers.empty()) {
-            scene_.layers.clear();
-            selectedLayer_ = -1;
-            SaveScene();
-            UpdatePreview(true);
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
-        break;
-    case UiId::SceneRemove:
-        RemoveSelectedLayer();
-        break;
-    case UiId::SceneAudio:
-        if (!recording_) {
-            int index = SelectedLayerIndex();
-            if (index >= 0) {
-                scene_.layers[index].audio = !scene_.layers[index].audio;
-                SaveScene();
-                PushSceneToRecorder();
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
-        }
-        break;
-    case UiId::Refresh:
-        if (!screenMode_ && !sceneMode_) {
-            RefreshSources(true);
-            listScroll_ = 0;
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
-        break;
-    case UiId::AudioApp:
-        audioMode_ = 0;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::AudioSystem:
-        audioMode_ = 1;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::AudioBoth:
-        audioMode_ = 3;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::AudioNone:
-        audioMode_ = 2;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::Fps30:
-        fps_ = 30;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::Fps60:
-        fps_ = 60;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::QualityStandard:
-        highQuality_ = false;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::QualityHigh:
-        highQuality_ = true;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::SetThemeSystem:
-    case UiId::SetThemeLight:
-    case UiId::SetThemeDark:
-        themeMode_ = id == UiId::SetThemeSystem ? ThemeMode::System
-                     : (id == UiId::SetThemeLight ? ThemeMode::Light : ThemeMode::Dark);
-        SaveSettings();
-        ApplyTheme(true);
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::SetLangVi:
-    case UiId::SetLangEn:
-        lang_ = id == UiId::SetLangEn ? Lang::En : Lang::Vi;
-        SaveSettings();
-        UpdateStatusText();
-        UpdateHud();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::Folder:
-        ChooseFolder();
-        break;
-    case UiId::MinimizeToggle:
-        minimizeOnStart_ = !minimizeOnStart_;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::TrayToggle:
-        closeToTray_ = !closeToTray_;
-        SaveSettings();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        break;
-    case UiId::SceneCanvas:
-    case UiId::SceneOpacity:
-    case UiId::SceneKey:
-    case UiId::SceneChip:
-        break;
-    case UiId::OpenLog:
-        OpenLog();
-        break;
-    case UiId::OpenFolder:
-        if (!recording_) OpenOutputFolder(!lastFile_.empty());
-        break;
-    case UiId::Start:
-        ToggleRecording();
-        break;
-    case UiId::Done:
-        tab_ = Tab::Record;
-        focused_ = UiId::Start;
-        OnTabChanged();
-        break;
-    default:
-        break;
-    }
-}
-
-void App::EnsureRowVisible(int index) {
-    int visible = VisibleRows();
-    if (index < listScroll_) listScroll_ = index;
-    if (index >= listScroll_ + visible) listScroll_ = index - visible + 1;
-    int maxScroll = std::max(0, ItemCount() - visible);
-    listScroll_ = std::clamp(listScroll_, 0, maxScroll);
-}
-
-void App::ChooseFolder() {
-    if (recording_ || stopping_) return;
-    std::wstring chosen = PickFolder(hwnd_, folder_, L().folderPicker);
-    if (chosen.empty()) return;
-    if (!IsDirectoryWritable(chosen)) {
-        std::wstring message = FormatString(L().errFolderFmt, chosen.c_str());
-        MessageBoxW(hwnd_, message.c_str(), kWindowTitle, MB_OK | MB_ICONWARNING);
-        return;
-    }
-    folder_ = chosen;
-    SaveSettings();
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-void App::OpenLog() const {
-    std::wstring path = GetLocalAppDataDir() + L"\\EasyCapture.log";
-    if (FileExists(path)) {
-        ShellExecuteW(hwnd_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    } else {
-        MessageBoxW(hwnd_, L().logMissing, kWindowTitle, MB_OK | MB_ICONINFORMATION);
-    }
-}
-
 void App::ToggleRecording() {
     if (stopping_ || starting_) return;
     if (recording_)
@@ -4271,9 +3124,9 @@ void App::ToggleRecording() {
 void App::StartRecording() {
     if (starting_ || recording_ || stopping_) return;
 
-    // The Scene tab is the scene editor: pressing Start there always records the
-    // custom scene, even if the Record tab still points at a screen or window.
-    if (tab_ == Tab::Scene) {
+    // The scene editor is also the scene target: pressing Start there always
+    // records the custom scene, even if the home screen points elsewhere.
+    if (view_ == View::Scene) {
         sceneMode_ = true;
         screenMode_ = false;
     }
@@ -4443,6 +3296,7 @@ void App::Cleanup() {
     }
     ReleaseFonts();
     appIcon_.reset();
+    ClearWindowCaches();
 }
 
 void App::CreateHud() {
@@ -4500,8 +3354,9 @@ bool App::HudHitTest(POINT pt, bool* pauseHit, bool* stopHit) const {
     int pad = S(kHudShadow);
     RECT pill{pad, pad, pad + S(kHudWidth), pad + S(kHudHeight)};
     int cy = (pill.top + pill.bottom) / 2;
-    RECT pause{pill.right - S(84), cy - S(16), pill.right - S(52), cy + S(16)};
-    RECT stop{pill.right - S(44), cy - S(16), pill.right - S(12), cy + S(16)};
+
+    RECT stop{pill.right - S(10) - S(32), cy - S(16), pill.right - S(10), cy + S(16)};
+    RECT pause{stop.left - S(6) - S(32), stop.top, stop.left - S(6), stop.bottom};
 
     if (PtInRect(&pause, pt)) {
         if (pauseHit) *pauseHit = true;
@@ -4570,82 +3425,119 @@ void App::UpdateHud() {
     ReleaseDC(nullptr, screen);
 }
 
+void App::ChooseFolder() {
+    if (recording_ || stopping_) return;
+    std::wstring chosen = PickFolder(hwnd_, folder_, L().folderPicker);
+    if (chosen.empty()) return;
+    if (!IsDirectoryWritable(chosen)) {
+        std::wstring message = FormatString(L().errFolderFmt, chosen.c_str());
+        MessageBoxW(hwnd_, message.c_str(), kWindowTitle, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    folder_ = chosen;
+    SaveSettings();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::OpenLog() const {
+    std::wstring path = GetLocalAppDataDir() + L"\\EasyCapture.log";
+    if (FileExists(path)) {
+        ShellExecuteW(hwnd_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else {
+        MessageBoxW(hwnd_, L().logMissing, kWindowTitle, MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recording HUD
+// ---------------------------------------------------------------------------
+
 void App::PaintHud(Graphics& g, int width, int height) {
+    (void)width;
+    (void)height;
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
     g.Clear(Color(0, 0, 0, 0));
+
+    float appear = previewMode_ ? 1.0f : std::clamp(hudAppear_, 0.0f, 1.0f);
+    if (appear <= 0.01f) return;
+    auto fade = [appear](const Color& c) {
+        return WithAlpha(c, (BYTE)std::lround((float)c.GetA() * appear));
+    };
 
     int pad = S(kHudShadow);
     RECT pill{pad, pad, pad + S(kHudWidth), pad + S(kHudHeight)};
-    int radius = (pill.bottom - pill.top) / 2;
+    int slide = (int)std::lround((1.0f - EaseOutQuint(appear)) * (float)S(10));
+    OffsetRect(&pill, 0, slide);
 
-    // Soft shadow around the pill.
-    for (int i = pad - 1; i >= 1; --i) {
-        RECT sh{pill.left - i, pill.top - i + S(2), pill.right + i, pill.bottom + i + S(2)};
-        FillRound(g, sh, radius + i, Color(6, 0, 0, 0));
-    }
-
-    Color pillFill(255, 27, 27, 30);
-    FillRound(g, pill, radius, pillFill);
-    StrokeRound(g, pill, radius, Color(48, 255, 255, 255), S(1));
+    // The HUD is always dark, like the Windows capture toolbar: it floats over
+    // arbitrary content and must never depend on the app theme.
+    Color surface = Rgb(32, 32, 32);
+    FillRound(g, pill, S(10), fade(surface));
+    StrokeRound(g, pill, S(10), fade(Color(46, 255, 255, 255)), S(1));
 
     int cy = (pill.top + pill.bottom) / 2;
-    int dotX = pill.left + S(21);
-
     bool paused = recording_ && paused_;
-    bool showDot = paused || blinkOn_;
-    if (showDot) {
-        Color dotColor = paused ? Rgb(244, 172, 48) : Rgb(232, 55, 55);
-        SolidBrush glow(WithAlpha(dotColor, 55));
-        int glowR = S(9);
-        g.FillEllipse(&glow, dotX - glowR, cy - glowR, glowR * 2, glowR * 2);
-        SolidBrush dot(dotColor);
-        int r = S(5);
-        g.FillEllipse(&dot, dotX - r, cy - r, r * 2, r * 2);
+
+    int dotX = pill.left + S(22);
+    Color dotColor = paused ? Rgb(240, 180, 41) : Rgb(232, 60, 70);
+    if (!paused) {
+        float phase = std::fmod(pulseT_ * 1.15f, 1.0f);
+        StrokeCircle(g, dotX, cy, S(5) + (int)std::lround(phase * (float)S(6)),
+                     fade(WithAlpha(dotColor, (BYTE)std::lround((1.0f - phase) * 130.0f))), S(1));
     }
+    FillCircle(g, dotX, cy, S(4), fade(dotColor));
 
-    RECT pauseBtn{pill.right - S(84), cy - S(16), pill.right - S(52), cy + S(16)};
-    RECT stopBtn{pill.right - S(44), cy - S(16), pill.right - S(12), cy + S(16)};
+    // Button geometry is mirrored in HudHitTest().
+    RECT stopBtn{pill.right - S(10) - S(32), cy - S(16), pill.right - S(10), cy + S(16)};
+    RECT pauseBtn{stopBtn.left - S(6) - S(32), stopBtn.top, stopBtn.left - S(6), stopBtn.bottom};
 
-    if (hudHoverPause_) FillRound(g, pauseBtn, S(kRadiusControl), Color(30, 255, 255, 255));
+    float pauseHover = previewMode_ ? 0.0f : hudPauseAnim_.value;
+    float stopHover = previewMode_ ? 0.0f : hudStopAnim_.value;
+
+    if (pauseHover > 0.01f)
+        FillRound(g, pauseBtn, S(6),
+                  fade(Color((BYTE)std::lround(34.0f * pauseHover), 255, 255, 255)));
+
     int pcx = (pauseBtn.left + pauseBtn.right) / 2;
     int pcy = (pauseBtn.top + pauseBtn.bottom) / 2;
-    SolidBrush iconBrush(Rgb(255, 255, 255));
     if (paused) {
         GraphicsPath play;
-        play.AddPolygon(std::vector<PointF>{
+        PointF triangle[3] = {
             PointF((REAL)(pcx - S(4)), (REAL)(pcy - S(6))),
             PointF((REAL)(pcx + S(6)), (REAL)pcy),
             PointF((REAL)(pcx - S(4)), (REAL)(pcy + S(6))),
-        }.data(), 3);
-        g.FillPath(&iconBrush, &play);
+        };
+        play.AddPolygon(triangle, 3);
+        SolidBrush brush(fade(Rgb(255, 255, 255)));
+        g.FillPath(&brush, &play);
     } else {
-        int barW = std::max(S(2), S(3));
+        int barW = S(3);
         int barH = S(13);
         RECT leftBar{pcx - S(4) - barW / 2, pcy - barH / 2, pcx - S(4) + barW / 2,
                      pcy + barH / 2};
         RECT rightBar{pcx + S(4) - barW / 2, pcy - barH / 2, pcx + S(4) + barW / 2,
                       pcy + barH / 2};
-        FillRound(g, leftBar, S(1), Rgb(255, 255, 255));
-        FillRound(g, rightBar, S(1), Rgb(255, 255, 255));
+        FillRound(g, leftBar, barW / 2, fade(Rgb(255, 255, 255)));
+        FillRound(g, rightBar, barW / 2, fade(Rgb(255, 255, 255)));
     }
 
-    bool stopHover = hudHoverStop_;
-    Color stopFill = stopHover ? Rgb(214, 64, 67) : Rgb(196, 43, 48);
-    FillRound(g, stopBtn, S(kRadiusControl), stopFill);
-    RECT square{stopBtn.left + S(11), stopBtn.top + S(11), stopBtn.right - S(11),
-                stopBtn.bottom - S(11)};
-    FillRound(g, square, S(2), Rgb(255, 255, 255));
+    Color stopFill = Mix(Rgb(196, 43, 52), Rgb(222, 64, 74), stopHover);
+    FillRound(g, stopBtn, S(6), fade(stopFill));
+    RECT square{stopBtn.left + S(10), stopBtn.top + S(9), stopBtn.right - S(10),
+                stopBtn.bottom - S(9)};
+    FillRound(g, square, S(2), fade(Rgb(255, 255, 255)));
 
-    RECT timerRect{dotX + S(15), pill.top + S(6), pauseBtn.left - S(8), pill.top + S(28)};
+    RECT timerRc{pill.left + S(40), pill.top + S(8), pauseBtn.left - S(8), pill.top + S(29)};
     std::wstring timer = FormatDuration(previewMode_ ? previewMs_ : recorder_.ElapsedMs());
-    DrawLabel(g, timer, fontHudTimer_.get(), Rgb(255, 255, 255), timerRect);
+    DrawLabel(g, timer, fontHudTimer_.get(), fade(Rgb(255, 255, 255)), timerRc);
 
-    RECT targetRect{dotX + S(15), pill.top + S(27), pauseBtn.left - S(8), pill.bottom - S(5)};
     std::wstring target = hudTarget_.empty() ? std::wstring(kWindowTitle) : hudTarget_;
     if (paused) target = FormatString(L"%s · %s", L().pausedShort, target.c_str());
-    DrawLabel(g, target, fontHudSmall_.get(), Rgb(168, 168, 174), targetRect, StringAlignmentNear,
-              StringTrimmingEllipsisCharacter);
+    RECT targetRc{pill.left + S(41), pill.top + S(26), pauseBtn.left - S(8),
+                  pill.bottom - S(7)};
+    DrawLabel(g, target, fontHudSmall_.get(), fade(Rgb(176, 170, 192)), targetRc);
 }
 
 LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
@@ -4667,6 +3559,7 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (pauseHit != hudHoverPause_ || stopHit != hudHoverStop_) {
             hudHoverPause_ = pauseHit;
             hudHoverStop_ = stopHit;
+            StartAnimations();
             UpdateHud();
         }
         SetCursor(LoadCursorW(nullptr, (pauseHit || stopHit) ? IDC_HAND : IDC_ARROW));
@@ -4682,6 +3575,7 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (hudHoverPause_ || hudHoverStop_) {
             hudHoverPause_ = false;
             hudHoverStop_ = false;
+            StartAnimations();
             UpdateHud();
         }
         return 0;
@@ -4716,10 +3610,9 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED:
         hudDragging_ = false;
         return 0;
-    case WM_PAINT: {
+    case WM_PAINT:
         ValidateRect(hud_, nullptr);
         return 0;
-    }
     case WM_ERASEBKGND:
         return 1;
     default:
@@ -4728,8 +3621,12 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hud_, message, wParam, lParam);
 }
 
+// ---------------------------------------------------------------------------
+// Documentation screenshots
+// ---------------------------------------------------------------------------
+
 bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab,
-                      bool demo) {
+                      bool demo, bool recording) {
     if (forcedTheme == 1) {
         themeMode_ = ThemeMode::Light;
         theme_ = MakeTheme(false, BrandAccent(false));
@@ -4738,7 +3635,22 @@ bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang
         theme_ = MakeTheme(true, BrandAccent(true));
     }
     lang_ = forcedLang;
-    tab_ = tab;
+
+    view_ = tab == Tab::Scene ? View::Scene : View::Home;
+    if (recording) {
+        recording_ = true;
+        paused_ = false;
+        previewMode_ = true;
+        previewMs_ = 2 * 60 * 1000 + 41 * 1000;
+        hudTarget_ = lang_ == Lang::En ? L"Display 1" : L"Màn hình 1";
+    }
+    settingsOpen_ = tab == Tab::Settings;
+    sourceMenuOpen_ = tab == Tab::Menu;
+    settingsAnim_.Reset(settingsOpen_ ? 1.0f : 0.0f);
+    menuAnim_.Reset(sourceMenuOpen_ ? 1.0f : 0.0f);
+    pageT_ = 1.0f;
+    themeT_ = 1.0f;
+
     if (demo) {
         demoMode_ = true;
         SetupDemoData();
@@ -4747,8 +3659,7 @@ bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang
             scene_ = SceneConfig{};
             scene_.monitorBackground = true;
             scene_.monitorIndex = 0;
-            scene_.backgroundName =
-                forcedLang == Lang::En ? L"Display 1" : L"Màn hình 1";
+            scene_.backgroundName = forcedLang == Lang::En ? L"Display 1" : L"Màn hình 1";
             SceneLayer avatar;
             avatar.title = forcedLang == Lang::En ? L"Live2D avatar" : L"Nhân vật Live2D";
             avatar.process = L"live2d";
@@ -4765,8 +3676,15 @@ bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang
             selectedLayer_ = 0;
         }
     }
+
     ApplyDwmAttributes();
+    if (view_ == View::Scene) ResizeForView(true);
     Layout();
+    if (sourceMenuOpen_) {
+        BuildSourceMenu();
+        LayoutSourceMenu();
+        menuScroll_ = 0;
+    }
     statusText_.clear();
     UpdateStatusText();
 
@@ -4814,6 +3732,1874 @@ bool App::SaveHudPreview(const std::wstring& path, int forcedTheme, Lang forcedL
     CLSID png{};
     if (GetEncoderClsid(L"image/png", &png) < 0) return false;
     return bitmap.Save(path.c_str(), &png, nullptr) == Ok;
+}
+
+void App::Paint(Graphics& g) {
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    // ClearType with grid fitting: grayscale AntiAliasGridFit left every glyph
+    // edge soft, which read as "pixelated" text at 125%/150% scaling.
+    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    RectF clip;
+    if (g.GetVisibleClipBounds(&clip) == Ok && clip.Width > 0.0f && clip.Height > 0.0f) {
+        paintClip_ = RECT{(LONG)std::floor(clip.X), (LONG)std::floor(clip.Y),
+                          (LONG)std::ceil(clip.X + clip.Width),
+                          (LONG)std::ceil(clip.Y + clip.Height)};
+        RECT bounded{};
+        if (IntersectRect(&bounded, &paintClip_, &client)) paintClip_ = bounded;
+    } else {
+        paintClip_ = client;
+    }
+
+    g.Clear(theme_.windowBg);
+
+    if (view_ == View::Scene) {
+        PaintScene(g);
+    } else {
+        PaintHome(g);
+    }
+
+    if (settingsOpen_ || settingsAnim_.value > 0.001f) PaintSettings(g);
+    if (sourceMenuOpen_ || menuAnim_.value > 0.001f) PaintSourceMenu(g);
+}
+
+bool App::ClipHits(const RECT& rc) const {
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return true;
+    RECT hit{};
+    return IntersectRect(&hit, &rc, &paintClip_) != 0;
+}
+
+void App::DrawFocusRing(Graphics& g, const RECT& rc, int radius) {
+    if (!focusVisible_) return;
+    RECT ring = rc;
+    InflateRect(&ring, -S(2), -S(2));
+    StrokeRound(g, ring, radius + S(2), WithAlpha(theme_.focus, 220), S(2));
+}
+
+void App::DrawSegmented(Graphics& g, const RECT& container, const SegItem* items, int count,
+                        int selected, bool enabled, int slot) {
+    if (count <= 0) return;
+    if (slot >= 0 && slot < SegCount) segRect_[slot] = container;
+    int radius = S(kRadiusControl);
+    FillRound(g, container, radius, theme_.segmentBg);
+    StrokeRound(g, container, radius, theme_.controlStroke, S(1));
+
+    int width = container.right - container.left;
+    float itemWidth = (float)width / (float)count;
+
+    float pos = SegPos(slot, (float)selected);
+    float pillLeft = (float)container.left + itemWidth * pos;
+    RECT pill{(LONG)std::lround(pillLeft) + S(2), container.top + S(2),
+              (LONG)std::lround(pillLeft + itemWidth) - S(2), container.bottom - S(2)};
+    if (pill.right > pill.left) {
+        // Windows-style segmented control: a light surface with a hairline
+        // border, never a gradient or a shadow.
+        Color fill = theme_.segmentSelected;
+        Color stroke = theme_.segmentSelectedStroke;
+        if (!enabled) {
+            fill = WithAlpha(fill, 140);
+            stroke = WithAlpha(stroke, 140);
+        }
+        FillRound(g, pill, radius - S(1), fill);
+        StrokeRound(g, pill, radius - S(1), stroke, S(1));
+    }
+
+    float widest = 0.0f;
+    for (int i = 0; i < count; ++i)
+        widest = std::max(widest, TextBounds(g, items[i].text, fontSmall_.get()).Width);
+    bool tight = widest > itemWidth - S(10);
+    const Font* normalFont = tight ? fontTiny_.get() : fontSmall_.get();
+    const Font* selectedFont = tight ? fontTiny_.get() : fontSmallStrong_.get();
+
+    for (int i = 0; i < count; ++i) {
+        int left = container.left + MulDiv(width, i, count);
+        int right = (i == count - 1) ? container.right : container.left + MulDiv(width, i + 1, count);
+        RECT item{left, container.top, right, container.bottom};
+        bool isSelected = i == selected;
+        bool hovered = enabled && hover_.id == items[i].id;
+        if (hovered && !isSelected) {
+            RECT fill = item;
+            InflateRect(&fill, -S(2), -S(2));
+            float ht = HoverT(items[i].id);
+            if (ht > 0.01f)
+                FillRound(g, fill, radius - S(1),
+                          WithAlpha(theme_.pressed, (BYTE)std::lround(200.0f * ht)));
+        }
+        Color color = !enabled ? theme_.textDisabled
+                               : (isSelected ? theme_.textPrimary : theme_.textSecondary);
+        DrawLabel(g, items[i].text, isSelected ? selectedFont : normalFont, color, item,
+                  StringAlignmentCenter);
+    }
+}
+
+void App::DrawSwitch(Graphics& g, const RECT& rc, bool on, bool enabled, int slot) {
+    if (slot >= 0 && slot < SegCount) segRect_[slot] = rc;
+    int h = rc.bottom - rc.top;
+    int radius = h / 2;
+    Color track = on ? theme_.accent : theme_.segmentBg;
+    Color stroke = on ? WithAlpha(theme_.accent, 150) : theme_.controlStroke;
+    if (!enabled) {
+        track = Mix(track, theme_.windowBg, 0.5f);
+        stroke = WithAlpha(stroke, 120);
+    }
+    FillRound(g, rc, radius, track);
+    StrokeRound(g, rc, radius, stroke, S(1));
+
+    int knob = h - S(6);
+    int travel = rc.right - rc.left - S(6) - knob;
+    float pos = SegPos(slot, on ? 1.0f : 0.0f);
+    int cx = rc.left + S(3) + (int)std::lround((float)travel * std::clamp(pos, 0.0f, 1.0f));
+    RECT knobRect{cx, rc.top + S(3), cx + knob, rc.bottom - S(3)};
+    Color knobColor = enabled ? Rgb(255, 255, 255) : Rgb(235, 235, 235);
+    FillRound(g, knobRect, knob / 2, knobColor);
+    StrokeRound(g, knobRect, knob / 2, WithAlpha(Rgb(0, 0, 0), 26), S(1));
+}
+
+void App::DrawButton(Graphics& g, const RECT& rc, const std::wstring& text, const wchar_t* glyph,
+                     const Color& fill, const Color& stroke, const Color& textColor, bool enabled,
+                     bool hovered, bool pressed) {
+    if (rc.right <= rc.left) return;
+    Color f = fill;
+    if (!enabled) {
+        f = Mix(fill, theme_.windowBg, 0.55f);
+    } else if (pressed) {
+        f = Mix(fill, Rgb(0, 0, 0), 0.10f);
+    } else if (hovered) {
+        f = Mix(fill, theme_.dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0), 0.07f);
+    }
+    int radius = S(kRadiusControl);
+    FillRound(g, rc, radius, f);
+    if (stroke.GetA() > 0) StrokeRound(g, rc, radius, stroke, S(1));
+
+    int iconW = glyph ? S(16) : 0;
+    int gap = glyph ? S(8) : 0;
+    float textW = TextBounds(g, text, fontButton_).Width;
+    float total = (float)(iconW + gap) + textW;
+    int startX = rc.left + (int)std::lround(((rc.right - rc.left) - total) / 2.0f);
+    if (startX < rc.left + S(8)) startX = rc.left + S(8);
+
+    if (glyph) {
+        RECT icon{startX, rc.top, startX + iconW, rc.bottom};
+        DrawGlyph(g, glyph, fontIcon_, textColor, icon);
+        startX += iconW + gap;
+    }
+    RECT labelRc{startX, rc.top, rc.right - S(6), rc.bottom};
+    DrawLabel(g, text, fontButton_, textColor, labelRc);
+}
+
+void App::DrawIconButton(Graphics& g, const RECT& rc, const wchar_t* glyph, bool enabled,
+                         bool hovered, bool active) {
+    int radius = S(kRadiusControl);
+    if (active) {
+        FillRound(g, rc, radius, theme_.accentSubtle);
+    } else if (hovered && enabled) {
+        FillRound(g, rc, radius, theme_.hover);
+    }
+    Color color = !enabled ? theme_.textDisabled : (active ? theme_.accent : theme_.textSecondary);
+    DrawGlyph(g, glyph, fontIcon_, color, rc);
+}
+
+void App::DrawSlider(Graphics& g, const RECT& rc, float value, bool enabled) {
+    int cy = (rc.top + rc.bottom) / 2;
+    int knob = S(16);
+    int left = rc.left + knob / 2;
+    int right = rc.right - knob / 2;
+    int trackH = S(4);
+    Color trackColor = enabled ? theme_.segmentBg : WithAlpha(theme_.segmentBg, 120);
+    RECT track{left, cy - trackH / 2, right, cy + trackH / 2};
+    FillRound(g, track, trackH / 2, trackColor);
+
+    value = std::clamp(value, 0.0f, 1.0f);
+    int fillRight = left + (int)std::lround((float)(right - left) * value);
+    RECT fill{left, cy - trackH / 2, std::max(left + 1, fillRight), cy + trackH / 2};
+    FillRound(g, fill, trackH / 2, enabled ? theme_.accent : theme_.textDisabled);
+
+    int cx = fillRight;
+    Color knobColor = enabled ? theme_.accent : theme_.textDisabled;
+    FillCircle(g, cx, cy, knob / 2, knobColor);
+    FillCircle(g, cx, cy, S(3), Rgb(255, 255, 255));
+}
+
+void App::DrawSectionLabel(Graphics& g, const RECT& rc, const std::wstring& text) {
+    DrawLabel(g, text, fontTiny_.get(), theme_.textTertiary, rc);
+}
+
+void App::PaintHome(Graphics& g) {
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+
+    // Settings button: one icon, one job.
+    if (ClipHits(rcGear_)) {
+        bool gearHover = hover_.id == UiId::SettingsButton;
+        DrawIconButton(g, rcGear_, kGlyphSettings, !stopping_, gearHover, settingsOpen_);
+        if (focused_ == UiId::SettingsButton) DrawFocusRing(g, rcGear_, S(kRadiusControl));
+    }
+
+    // ---- Source card -----------------------------------------------------
+    int radius = S(kRadiusCard);
+    if (ClipHits(rcSource_)) {
+    FillRound(g, rcSource_, radius, theme_.cardBg);
+    StrokeRound(g, rcSource_, radius, theme_.cardStroke, S(1));
+    if (hover_.id == UiId::SourceCard && !recording_) {
+        RECT inset = rcSource_;
+        InflateRect(&inset, -S(1), -S(1));
+        FillRound(g, inset, radius - S(1), theme_.hover);
+    }
+
+    bool tileFilled = true;
+    FillRound(g, rcSourceTile_, S(6), theme_.accentSubtle);
+    if (tileFilled) StrokeRound(g, rcSourceTile_, S(6), theme_.accentBorder, S(1));
+
+    // Source icon: the app icon for a window, a glyph otherwise.
+    bool drewIcon = false;
+    if (!screenMode_ && !sceneMode_) {
+        for (const auto& window : windows_) {
+            if (window.hwnd != selectedWindow_) continue;
+            if (window.icon && window.icon->GetLastStatus() == Ok) {
+                int side = S(36);
+                int cx = (rcSourceTile_.left + rcSourceTile_.right) / 2;
+                int cy = (rcSourceTile_.top + rcSourceTile_.bottom) / 2;
+                g.DrawImage(window.icon.get(), cx - side / 2, cy - side / 2, side, side);
+                drewIcon = true;
+            }
+            break;
+        }
+    }
+    if (!drewIcon) {
+        const wchar_t* glyph = sceneMode_ ? kGlyphLayers : (screenMode_ ? kGlyphMonitor : kGlyphWindow);
+        DrawGlyph(g, glyph, fontIconLarge_, theme_.accent, rcSourceTile_);
+    }
+
+    int textX = rcSourceTile_.right + S(18);
+    int textRight = rcSource_.right - S(42);
+    int blockTop = rcSource_.top + S(42);
+    RECT caption{textX, blockTop, textRight, blockTop + S(16)};
+    RECT title{textX, blockTop + S(14), textRight, blockTop + S(42)};
+    RECT sub{textX, blockTop + S(40), textRight, blockTop + S(58)};
+
+    DrawSectionLabel(g, caption, L().sourcesTitle);
+
+    std::wstring target = TargetName();
+    if (target.empty()) target = L().noTarget;
+    DrawLabel(g, target, fontBodyStrong_, theme_.textPrimary, title, StringAlignmentNear,
+              StringTrimmingEllipsisPath);
+
+    SIZE size = TargetSize();
+    std::wstring subtitle;
+    if (screenMode_) {
+        if (size.cx > 0) subtitle = FormatString(L"%u × %u", size.cx, size.cy);
+        if (selectedMonitor_ >= 0 && selectedMonitor_ < (int)monitors_.size() &&
+            monitors_[selectedMonitor_].primary) {
+            if (!subtitle.empty()) subtitle += L"  ·  ";
+            subtitle += L().primaryMonitor;
+        }
+    } else if (sceneMode_) {
+        subtitle = SceneBackgroundName();
+        if (!scene_.layers.empty())
+            subtitle = FormatString(L().sceneSummaryFmt, (int)scene_.layers.size(),
+                                    subtitle.c_str());
+    } else {
+        for (const auto& window : windows_) {
+            if (window.hwnd == selectedWindow_) {
+                subtitle = window.process;
+                break;
+            }
+        }
+        if (subtitle.empty() && size.cx > 0) subtitle = FormatString(L"%u × %u", size.cx, size.cy);
+    }
+    if (subtitle.empty()) subtitle = L().noWindowsHint;
+    DrawLabel(g, subtitle, fontSmall_, theme_.textSecondary, sub, StringAlignmentNear,
+              StringTrimmingEllipsisPath);
+
+    int cy = (rcSource_.top + rcSource_.bottom) / 2;
+    RECT chevron{rcSource_.right - S(38), cy - S(12), rcSource_.right - S(14), cy + S(12)};
+    DrawGlyph(g, kGlyphChevron, fontIconSmall_, theme_.textTertiary, chevron);
+    }
+
+    // ---- Audio -----------------------------------------------------------
+    if (ClipHits(rcAudioLabel_) || ClipHits(rcAudioRow_)) {
+        DrawSectionLabel(g, rcAudioLabel_, L().audio);
+        SegItem items[4];
+        int count = AudioOptionCount();
+        for (int i = 0; i < count; ++i) items[i] = AudioSegmentItem(i);
+        bool enabled = !recording_ && !starting_ && !stopping_;
+        DrawSegmented(g, rcAudioRow_, items, count, AudioSelectedIndex(), enabled, SegAudio);
+    }
+
+    // ---- Record / stop ---------------------------------------------------
+    RECT transport = recording_ ? rcTimer_ : rcRecord_;
+    UnionRect(&transport, &transport, &rcPause_);
+    UnionRect(&transport, &transport, &rcStop_);
+    bool drawTransport = ClipHits(transport);
+    bool busy = starting_ || stopping_;
+    if (drawTransport) {
+    if (!recording_) {
+        std::wstring text = starting_ ? L().startingButton
+                            : stopping_ ? L().savingButton
+                                        : L().start;
+        Color fill = busy ? Mix(theme_.accent, theme_.windowBg, 0.55f) : theme_.accent;
+        DrawButton(g, rcRecord_, text, nullptr, fill, Color(0, 0, 0, 0), theme_.onAccent,
+                   !busy, hover_.id == UiId::Record, pressed_ == UiId::Record);
+        if (!busy) {
+            // A record dot before the label keeps the primary action obvious.
+            float textW = TextBounds(g, text, fontButton_).Width;
+            int dotR = S(5);
+            int cx = rcRecord_.left + (rcRecord_.right - rcRecord_.left) / 2 -
+                     (int)std::lround(textW / 2.0f) - S(14);
+            int cyDot = (rcRecord_.top + rcRecord_.bottom) / 2;
+            FillCircle(g, cx, cyDot, dotR, theme_.onAccent);
+        }
+    } else {
+        bool paused = paused_;
+        Color dotColor = paused ? theme_.warning : Rgb(228, 60, 70);
+        std::wstring timer =
+            FormatDuration(previewMode_ ? previewMs_ : recorder_.ElapsedMs());
+        float timerW = TextBounds(g, timer, fontTimer_).Width;
+        int centerX = (rcTimer_.left + rcTimer_.right) / 2;
+        int cx = centerX - (int)std::lround(timerW / 2.0f) - S(16);
+        int cyDot = (rcTimer_.top + rcTimer_.bottom) / 2;
+        float phase = std::fmod(pulseT_ * 1.15f, 1.0f);
+        if (!paused) {
+            StrokeCircle(g, cx, cyDot, S(5) + (int)std::lround(phase * (float)S(6)),
+                         WithAlpha(dotColor, (BYTE)std::lround((1.0f - phase) * 120.0f)), S(1));
+        }
+        FillCircle(g, cx, cyDot, S(4), dotColor);
+        RECT timerRc{rcTimer_.left, rcTimer_.top, rcTimer_.right, rcTimer_.bottom};
+        DrawLabel(g, timer, fontTimer_, theme_.textPrimary, timerRc, StringAlignmentCenter);
+
+        // Pause / resume: a plain secondary button with a hand-drawn icon keeps
+        // the two glyphs the same weight as the record dot.
+        {
+            std::wstring label = paused ? L().trayResume : L().trayPause;
+            Color fill = pressed_ == UiId::Pause
+                             ? theme_.controlBgHover
+                             : (hover_.id == UiId::Pause ? theme_.controlBgHover
+                                                         : theme_.controlBg);
+            FillRound(g, rcPause_, S(kRadiusControl), fill);
+            StrokeRound(g, rcPause_, S(kRadiusControl), theme_.controlStroke, S(1));
+            float tw = TextBounds(g, label, fontButton_).Width;
+            int iconW = S(11);
+            int total = iconW + S(9) + (int)std::lround(tw);
+            int sx = rcPause_.left + ((rcPause_.right - rcPause_.left) - total) / 2;
+            int cyc = (rcPause_.top + rcPause_.bottom) / 2;
+            if (paused) {
+                GraphicsPath play;
+                PointF triangle[3] = {
+                    PointF((REAL)sx, (REAL)(cyc - S(7))),
+                    PointF((REAL)(sx + S(11)), (REAL)cyc),
+                    PointF((REAL)sx, (REAL)(cyc + S(7))),
+                };
+                play.AddPolygon(triangle, 3);
+                SolidBrush brush(theme_.textPrimary);
+                g.FillPath(&brush, &play);
+            } else {
+                int barW = S(3);
+                int barH = S(14);
+                FillRound(g, RECT{sx, cyc - barH / 2, sx + barW, cyc + barH / 2}, S(1),
+                          theme_.textPrimary);
+                FillRound(g, RECT{sx + S(8), cyc - barH / 2, sx + S(8) + barW, cyc + barH / 2}, S(1),
+                          theme_.textPrimary);
+            }
+            RECT labelRc{sx + iconW + S(9), rcPause_.top, rcPause_.right - S(6),
+                         rcPause_.bottom};
+            DrawLabel(g, label, fontButton_, theme_.textPrimary, labelRc);
+        }
+
+        // Stop: the destructive action keeps the brand red and a filled square.
+        {
+            Color fill = theme_.danger;
+            if (pressed_ == UiId::Stop)
+                fill = Mix(theme_.danger, Rgb(0, 0, 0), 0.12f);
+            else if (hover_.id == UiId::Stop)
+                fill = theme_.dangerHover;
+            FillRound(g, rcStop_, S(kRadiusControl), fill);
+            float tw = TextBounds(g, L().stop, fontButton_).Width;
+            int iconW = S(10);
+            int total = iconW + S(9) + (int)std::lround(tw);
+            int sx = rcStop_.left + ((rcStop_.right - rcStop_.left) - total) / 2;
+            int cyc = (rcStop_.top + rcStop_.bottom) / 2;
+            FillRound(g, RECT{sx, cyc - S(5), sx + iconW, cyc + S(5)}, S(2), Rgb(255, 255, 255));
+            RECT labelRc{sx + iconW + S(9), rcStop_.top, rcStop_.right - S(6), rcStop_.bottom};
+            DrawLabel(g, L().stop, fontButton_, Rgb(255, 255, 255), labelRc);
+        }
+    }
+    }
+
+    RECT hint = rcHint_;
+    if (ClipHits(hint)) {
+        DrawLabel(g, L().hotkeyInfo, fontTiny_, theme_.textTertiary, hint, StringAlignmentCenter);
+    }
+
+    PaintFooter(g);
+
+    if (focused_ == UiId::SourceCard) DrawFocusRing(g, rcSource_, radius);
+    int audioCount = AudioOptionCount();
+    for (int i = 0; i < audioCount; ++i) {
+        int mode = AudioOptionMode(i);
+        if (focused_ == AudioUiId(mode)) DrawFocusRing(g, rcAudioRow_, S(kRadiusControl));
+    }
+    if (focused_ == UiId::Record) DrawFocusRing(g, rcRecord_, S(kRadiusControl));
+    if (focused_ == UiId::Pause) DrawFocusRing(g, rcPause_, S(kRadiusControl));
+    if (focused_ == UiId::Stop) DrawFocusRing(g, rcStop_, S(kRadiusControl));
+    if (focused_ == UiId::LastFile && !lastFile_.empty())
+        DrawFocusRing(g, rcFooterLink_, S(kRadiusControl));
+}
+
+void App::PaintFooter(Graphics& g) {
+    bool showLink = !lastFile_.empty() && !recording_ && !stopping_;
+    RECT textRc = rcFooter_;
+    if (showLink) textRc.right = rcFooterLink_.left - S(8);
+    DrawLabel(g, statusText_, fontSmall_, theme_.textTertiary, textRc, StringAlignmentNear,
+              StringTrimmingEllipsisPath);
+
+    if (!showLink) return;
+    bool hovered = hover_.id == UiId::LastFile;
+    if (hovered) FillRound(g, rcFooterLink_, S(kRadiusControl), theme_.hover);
+    int iconW = S(14);
+    RECT icon{rcFooterLink_.left + S(4), rcFooterLink_.top, rcFooterLink_.left + S(4) + iconW,
+              rcFooterLink_.bottom};
+    DrawGlyph(g, kGlyphFolder, fontIconSmall_, theme_.accent, icon);
+    RECT label{icon.right + S(5), rcFooterLink_.top, rcFooterLink_.right, rcFooterLink_.bottom};
+    DrawLabel(g, L().openFolder, fontSmall_, theme_.accent, label, StringAlignmentNear);
+}
+
+void App::PaintSettings(Graphics& g) {
+    float t = std::clamp(settingsAnim_.value, 0.0f, 1.0f);
+    float eased = EaseOutCubic(t);
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+
+    SolidBrush scrim(WithAlpha(theme_.scrim, (BYTE)std::lround((float)theme_.scrim.GetA() * eased)));
+    g.FillRectangle(&scrim, ToRectF(client));
+
+    int dx = (int)std::lround((1.0f - eased) * (float)S(28));
+    GraphicsState state = g.Save();
+    g.TranslateTransform((REAL)dx, 0.0f);
+
+    RECT panel = rcSetPanel_;
+    RECT shadow = panel;
+    OffsetRect(&shadow, 0, S(4));
+    FillRound(g, shadow, S(kRadiusCard), WithAlpha(Rgb(0, 0, 0), (BYTE)std::lround(36.0f * eased)));
+    FillRound(g, panel, S(kRadiusCard), theme_.cardBg);
+    StrokeRound(g, panel, S(kRadiusCard), theme_.cardStroke, S(1));
+
+    int x0 = panel.left + S(16);
+    int x1 = panel.right - S(16);
+
+    RECT title{ x0, rcSetClose_.top, rcSetClose_.left - S(8), rcSetClose_.bottom };
+    DrawLabel(g, L().tabSettings, fontBrand_, theme_.textPrimary, title);
+    bool closeHover = hover_.id == UiId::SettingsClose;
+    DrawIconButton(g, rcSetClose_, kGlyphClose, true, closeHover, false);
+
+    auto labelOf = [&](const RECT& control, const wchar_t* text) {
+        RECT r{x0, control.top, control.left - S(10), control.bottom};
+        DrawLabel(g, text, fontBody_, theme_.textPrimary, r);
+    };
+
+    {
+        SegItem items[3] = {{L().themeSystem, UiId::ThemeSystem},
+                            {L().themeLight, UiId::ThemeLight},
+                            {L().themeDark, UiId::ThemeDark}};
+        int selected = themeMode_ == ThemeMode::System ? 0 : (themeMode_ == ThemeMode::Light ? 1 : 2);
+        labelOf(rcSetTheme_, L().theme);
+        DrawSegmented(g, rcSetTheme_, items, 3, selected, true, SegTheme);
+    }
+    {
+        SegItem items[2] = {{L().languageVi, UiId::LangVi}, {L().languageEn, UiId::LangEn}};
+        int selected = lang_ == Lang::En ? 1 : 0;
+        labelOf(rcSetLang_, L().language);
+        DrawSegmented(g, rcSetLang_, items, 2, selected, true, SegLang);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        RECT line = rcSetDiv_[i];
+        SolidBrush brush(theme_.divider);
+        g.FillRectangle(&brush, ToRectF(line));
+    }
+
+    {
+        SegItem items[2] = {{L"30 FPS", UiId::Fps30}, {L"60 FPS", UiId::Fps60}};
+        int selected = fps_ == 30 ? 0 : 1;
+        labelOf(rcSetFps_, L().frameRate);
+        DrawSegmented(g, rcSetFps_, items, 2, selected, true, SegFps);
+    }
+    {
+        SegItem items[2] = {{L().qualityStandard, UiId::QualityStandard},
+                            {L().qualityHigh, UiId::QualityHigh}};
+        int selected = highQuality_ ? 1 : 0;
+        labelOf(rcSetQuality_, L().quality);
+        DrawSegmented(g, rcSetQuality_, items, 2, selected, true, SegQuality);
+    }
+
+    // Save folder: a secondary button that shows where the videos go.
+    bool folderHover = hover_.id == UiId::Folder;
+    FillRound(g, rcSetFolder_, S(kRadiusControl),
+              folderHover ? theme_.controlBgHover : theme_.controlBg);
+    StrokeRound(g, rcSetFolder_, S(kRadiusControl),
+                folderHover ? theme_.controlStrokeHover : theme_.controlStroke, S(1));
+    RECT folderIcon{rcSetFolder_.left + S(10), rcSetFolder_.top, rcSetFolder_.left + S(30),
+                    rcSetFolder_.bottom};
+    DrawGlyph(g, kGlyphFolder, fontIconSmall_, theme_.textSecondary, folderIcon);
+    RECT folderText{rcSetFolder_.left + S(34), rcSetFolder_.top, rcSetFolder_.right - S(8),
+                    rcSetFolder_.bottom};
+    DrawLabel(g, folder_, fontSmall_, theme_.textPrimary, folderText, StringAlignmentNear,
+              StringTrimmingEllipsisPath);
+
+    auto switchRow = [&](const RECT& box, const wchar_t* text, bool on, UiId id, int slot,
+                         bool enabled) {
+        RECT label{x0, box.top - S(4), box.left - S(12), box.bottom + S(4)};
+        DrawLabel(g, text, fontBody_, enabled ? theme_.textPrimary : theme_.textDisabled, label);
+        DrawSwitch(g, box, on, enabled, slot);
+        (void)id;
+    };
+    bool canEdit = !recording_ && !starting_ && !stopping_;
+    switchRow(rcSetMin_, L().minimizeOnStart, minimizeOnStart_, UiId::MinimizeToggle,
+              SegSwitchMinimize, canEdit);
+    switchRow(rcSetTray_, L().closeToTray, closeToTray_, UiId::TrayToggle, SegSwitchTray, true);
+
+    bool sceneHover = hover_.id == UiId::SceneEdit;
+    DrawButton(g, rcSetScene_, L().sceneEdit, kGlyphLayers, theme_.controlBg, theme_.controlStroke,
+               theme_.textPrimary, canEdit, sceneHover, pressed_ == UiId::SceneEdit);
+
+    bool logHover = hover_.id == UiId::OpenLog;
+    if (logHover) FillRound(g, rcSetLog_, S(kRadiusControl), theme_.hover);
+    RECT logIcon{rcSetLog_.left + S(2), rcSetLog_.top, rcSetLog_.left + S(20), rcSetLog_.bottom};
+    DrawGlyph(g, kGlyphInfo, fontIconSmall_, theme_.accent, logIcon);
+    RECT logText{logIcon.right + S(6), rcSetLog_.top, rcSetLog_.right, rcSetLog_.bottom};
+    DrawLabel(g, L().openLog, fontSmall_, theme_.textSecondary, logText, StringAlignmentNear);
+
+    DrawLabel(g, FormatString(L().versionFmt, kVersion), fontTiny_, theme_.textTertiary,
+              rcSetVersion_, StringAlignmentFar);
+
+    if (focused_ == UiId::SettingsClose) DrawFocusRing(g, rcSetClose_, S(kRadiusControl));
+    if (focused_ == UiId::Folder) DrawFocusRing(g, rcSetFolder_, S(kRadiusControl));
+    if (focused_ == UiId::SceneEdit) DrawFocusRing(g, rcSetScene_, S(kRadiusControl));
+    if (focused_ == UiId::OpenLog) DrawFocusRing(g, rcSetLog_, S(kRadiusControl));
+
+    g.Restore(state);
+}
+
+void App::PaintSourceMenu(Graphics& g) {
+    float t = std::clamp(menuAnim_.value, 0.0f, 1.0f);
+    float eased = EaseOutCubic(t);
+    int dy = (int)std::lround((1.0f - eased) * (float)S(10));
+
+    GraphicsState state = g.Save();
+    g.TranslateTransform(0.0f, (REAL)dy);
+
+    RECT menu = rcMenu_;
+    RECT shadow = menu;
+    OffsetRect(&shadow, 0, S(4));
+    FillRound(g, shadow, S(kRadiusCard), WithAlpha(Rgb(0, 0, 0), (BYTE)std::lround(40.0f * eased)));
+    FillRound(g, menu, S(kRadiusCard), theme_.cardBg);
+    StrokeRound(g, menu, S(kRadiusCard), theme_.cardStroke, S(1));
+
+    DrawSectionLabel(g, rcMenuHeader_, L().sourcesTitle);
+    DrawIconButton(g, rcMenuRefresh_, kGlyphRefresh, !recording_, hover_.id == UiId::MenuRefresh,
+                   false);
+
+    GraphicsState clipState = g.Save();
+    g.SetClip(ToRectF(rcMenuList_));
+    int rowH = S(kRowHeight);
+    int count = (int)menuRows_.size();
+    if (count == 0) {
+        RECT empty = rcMenuList_;
+        DrawLabel(g, L().noWindows, fontSmall_, theme_.textTertiary, empty, StringAlignmentCenter);
+    }
+    int visible = MenuVisibleRows();
+    for (int i = 0; i < count; ++i) {
+        if (i < menuScroll_ || i >= menuScroll_ + visible) continue;
+        RECT row{rcMenuList_.left + S(4),
+                 rcMenuList_.top + (i - menuScroll_) * rowH + S(2), rcMenuList_.right - S(4),
+                 rcMenuList_.top + (i - menuScroll_ + 1) * rowH - S(2)};
+        if (i > 0 && menuRows_[i].kind != menuRows_[i - 1].kind) {
+            RECT line{row.left + S(8), row.top - S(2), row.right - S(8), row.top - S(1)};
+            SolidBrush brush(theme_.divider);
+            g.FillRectangle(&brush, ToRectF(line));
+        }
+        DrawMenuRow(g, i, row);
+    }
+    g.Restore(clipState);
+
+    // A slim scrollbar appears only when the list does not fit.
+    if (count > visible) {
+        int trackTop = rcMenuList_.top + S(2);
+        int trackBottom = rcMenuList_.bottom - S(2);
+        int trackH = std::max(1, trackBottom - trackTop);
+        int thumbH = std::max(S(24), trackH * visible / count);
+        int maxScroll = count - visible;
+        int thumbY = trackTop + (trackH - thumbH) * menuScroll_ / std::max(1, maxScroll);
+        RECT track{rcMenu_.right - S(8), trackTop, rcMenu_.right - S(6), trackBottom};
+        FillRound(g, track, S(1), WithAlpha(theme_.textTertiary, 40));
+        RECT thumb{track.left, thumbY, track.right, thumbY + thumbH};
+        FillRound(g, thumb, S(1), WithAlpha(theme_.textTertiary, 150));
+    }
+
+    g.Restore(state);
+}
+
+void App::DrawMenuRow(Graphics& g, int row, const RECT& rc) {
+    if (row < 0 || row >= (int)menuRows_.size()) return;
+    const SourceRow& item = menuRows_[row];
+    bool selected = (item.kind == 0 && screenMode_ && item.index == selectedMonitor_) ||
+                    (item.kind == 1 && !screenMode_ && !sceneMode_ &&
+                     item.index >= 0 && item.index < (int)windows_.size() &&
+                     windows_[item.index].hwnd == selectedWindow_) ||
+                    (item.kind == 2 && sceneMode_);
+    bool hovered = (hover_.id == UiId::MenuRow && hover_.row == row) ||
+                   (menuFocus_ == row && GetFocus() == hwnd_);
+
+    if (selected) {
+        FillRound(g, rc, S(kRadiusControl), theme_.accentSubtle);
+        RECT bar{rc.left + S(1), rc.top + S(8), rc.left + S(4), rc.bottom - S(8)};
+        FillRound(g, bar, S(2), theme_.accent);
+    } else if (hovered) {
+        FillRound(g, rc, S(kRadiusControl), theme_.hover);
+    }
+
+    int cy = (rc.top + rc.bottom) / 2;
+    int iconSize = S(26);
+    RECT icon{rc.left + S(10), cy - iconSize / 2, rc.left + S(10) + iconSize,
+              cy + iconSize / 2};
+    if (item.kind == 1 && item.index >= 0 && item.index < (int)windows_.size() &&
+        windows_[item.index].icon && windows_[item.index].icon->GetLastStatus() == Ok) {
+        g.DrawImage(windows_[item.index].icon.get(), icon.left + S(2), icon.top + S(2),
+                    iconSize - S(4), iconSize - S(4));
+    } else {
+        const wchar_t* glyph =
+            item.kind == 0 ? kGlyphMonitor : (item.kind == 1 ? kGlyphWindow : kGlyphLayers);
+        DrawGlyph(g, glyph, fontIcon_, theme_.textSecondary, icon);
+    }
+
+    int right = rc.right - S(10);
+    if (item.kind == 2) {
+        RECT edit{rc.right - S(34), cy - S(14), rc.right - S(8), cy + S(14)};
+        bool editHover = hover_.id == UiId::MenuSceneEdit && hover_.row == row;
+        if (editHover) FillRound(g, edit, S(kRadiusControl), theme_.hover);
+        DrawGlyph(g, kGlyphSettings, fontIconSmall_, theme_.textSecondary, edit);
+        right = edit.left - S(6);
+    }
+
+    int titleLeft = icon.right + S(10);
+    if (!item.sub.empty()) {
+        float metaW = TextBounds(g, item.sub, fontTiny_).Width + S(2);
+        RECT meta{right - (int)std::lround(metaW), rc.top, right, rc.bottom};
+        DrawLabel(g, item.sub, fontTiny_, theme_.textTertiary, meta, StringAlignmentFar);
+        right = meta.left - S(8);
+    }
+
+    RECT title{titleLeft, rc.top, right, rc.bottom};
+    DrawLabel(g, item.title, fontCaption_, theme_.textPrimary, title);
+}
+
+void App::PaintScene(Graphics& g) {
+    // Toolbar ------------------------------------------------------------
+    RECT toolbar{rcBack_};
+    UnionRect(&toolbar, &toolbar, &rcSceneClear_);
+    if (ClipHits(toolbar)) {
+        DrawIconButton(g, rcBack_, kGlyphBack, true, hover_.id == UiId::Back, false);
+        DrawLabel(g, L().sceneEdit, fontBrand_, theme_.textPrimary, rcSceneTitle_);
+        DrawButton(g, rcSceneBgBtn_, L().sceneChooseBg, kGlyphMonitor, theme_.controlBg,
+                   theme_.controlStroke, theme_.textPrimary, !recording_ && !stopping_,
+                   hover_.id == UiId::SceneBg, pressed_ == UiId::SceneBg);
+        DrawButton(g, rcSceneAdd_, L().sceneAdd, kGlyphAdd, theme_.controlBg, theme_.controlStroke,
+                   theme_.textPrimary, !recording_ && !stopping_, hover_.id == UiId::SceneAdd,
+                   pressed_ == UiId::SceneAdd);
+        DrawIconButton(g, rcSceneClear_, kGlyphDelete, !recording_ && !scene_.layers.empty(),
+                       hover_.id == UiId::SceneClear, false);
+        if (focused_ == UiId::Back) DrawFocusRing(g, rcBack_, S(kRadiusControl));
+        if (focused_ == UiId::SceneBg) DrawFocusRing(g, rcSceneBgBtn_, S(kRadiusControl));
+        if (focused_ == UiId::SceneAdd) DrawFocusRing(g, rcSceneAdd_, S(kRadiusControl));
+        if (focused_ == UiId::SceneClear) DrawFocusRing(g, rcSceneClear_, S(kRadiusControl));
+    }
+
+    // Canvas -------------------------------------------------------------
+    if (!ClipHits(rcSceneCanvasCard_)) {
+        PaintSceneInspector(g);
+        return;
+    }
+
+    FillRound(g, rcSceneCanvasCard_, S(kRadiusCard), Rgb(23, 23, 23));
+    StrokeRound(g, rcSceneCanvasCard_, S(kRadiusCard), theme_.cardStroke, S(1));
+
+    GraphicsState clip = g.Save();
+    g.SetClip(ToRectF(sceneView_));
+    SolidBrush canvasBg(Rgb(12, 12, 12));
+    g.FillRectangle(&canvasBg, ToRectF(sceneView_));
+
+    bool painted = false;
+    {
+        std::lock_guard<std::mutex> lock(previewFrameMutex_);
+        if (previewBitmap_ && previewBitmap_->GetLastStatus() == Ok) {
+            g.DrawImage(previewBitmap_.get(), ToRectF(sceneView_));
+            painted = true;
+        }
+    }
+    if (!painted && demoMode_) {
+        // Documentation screenshots never capture a real desktop: paint a calm
+        // synthetic backdrop so the scene layout still reads.
+        LinearGradientBrush backdrop(Point(sceneView_.left, sceneView_.top),
+                                     Point(sceneView_.right, sceneView_.bottom),
+                                     Rgb(38, 30, 66), Rgb(16, 18, 30));
+        g.FillRectangle(&backdrop, ToRectF(sceneView_));
+        Color tints[3] = {Rgb(124, 58, 237), Rgb(43, 124, 211), Rgb(232, 166, 0)};
+        for (int i = 0; i < (int)scene_.layers.size(); ++i) {
+            RECT lr = LayerRectOnCanvas(scene_.layers[i]);
+            FillRound(g, lr, S(4), WithAlpha(tints[i % 3], 120));
+            RECT titleRc{lr.left + S(8), lr.top + S(6), lr.right - S(8), lr.top + S(28)};
+            DrawLabel(g, scene_.layers[i].title, fontSmallStrong_, Rgb(255, 255, 255), titleRc,
+                      StringAlignmentNear, StringTrimmingEllipsisPath);
+        }
+    }
+    if (!painted && !demoMode_) {
+        RECT emptyRc = sceneView_;
+        if (!scene_.HasBackground()) {
+            DrawLabel(g, L().sceneNoBg, fontBody_, Rgb(150, 150, 150), emptyRc,
+                      StringAlignmentCenter);
+        } else {
+            DrawLabel(g, L().livePreview, fontSmall_, Rgb(140, 140, 140), emptyRc,
+                      StringAlignmentCenter);
+        }
+    }
+
+    // Layer outlines and resize handles.
+    for (int i = 0; i < (int)scene_.layers.size(); ++i) {
+        if (demoMode_) break;
+        RECT lr = LayerRectOnCanvas(scene_.layers[i]);
+        bool sel = i == SelectedLayerIndex();
+        Color stroke = sel ? theme_.accent : Color(110, 255, 255, 255);
+        StrokeRound(g, lr, S(2), stroke, sel ? S(2) : S(1));
+        if (sel) {
+            for (int corner = 0; corner < 4; ++corner) {
+                RECT handle = LayerHandle(i, corner);
+                FillRound(g, handle, S(1), Rgb(255, 255, 255));
+                StrokeRound(g, handle, S(1), theme_.accent, S(1));
+            }
+            std::wstring title = scene_.layers[i].title;
+            if (title.empty()) title = scene_.layers[i].process;
+            if (!title.empty()) {
+                float tw = TextBounds(g, title, fontSmall_).Width + S(16);
+                int w = std::min((int)std::lround(tw), (int)(sceneView_.right - sceneView_.left));
+                RECT chip{lr.left, std::max(sceneView_.top + S(4), lr.top - S(26)),
+                          lr.left + w, std::max(sceneView_.top + S(4), lr.top - S(26)) + S(22)};
+                if (chip.right > sceneView_.right) OffsetRect(&chip, sceneView_.right - chip.right, 0);
+                FillRound(g, chip, S(4), theme_.accent);
+                RECT label = chip;
+                InflateRect(&label, -S(8), 0);
+                DrawLabel(g, title, fontSmall_, theme_.onAccent, label, StringAlignmentNear,
+                          StringTrimmingEllipsisPath);
+            }
+        }
+    }
+    g.Restore(clip);
+
+    if (ClipHits(rcSceneHint_)) {
+        if (scene_.layers.empty() && scene_.HasBackground()) {
+            RECT hint = rcSceneHint_;
+            DrawLabel(g, L().sceneEmpty, fontSmall_, Rgb(150, 150, 150), hint,
+                      StringAlignmentCenter);
+        } else {
+            DrawLabel(g, L().sceneHint, fontTiny_, Rgb(140, 140, 140), rcSceneHint_,
+                      StringAlignmentCenter);
+        }
+    }
+
+    PaintSceneInspector(g);
+}
+
+void App::PaintSceneInspector(Graphics& g) {
+    if (!ClipHits(rcInspector_)) return;
+
+    // Inspector ----------------------------------------------------------
+    FillRound(g, rcInspector_, S(kRadiusCard), theme_.cardBg);
+    StrokeRound(g, rcInspector_, S(kRadiusCard), theme_.cardStroke, S(1));
+
+    std::wstring layersLabel = FormatString(L().layersTitle);
+    if (!scene_.layers.empty())
+        layersLabel = FormatString(L().sceneLayersFmt, (int)scene_.layers.size());
+    DrawLabel(g, layersLabel, fontCaption_, theme_.textPrimary, rcLayerLabel_);
+
+    int visible = std::max(1, (int)(rcLayerList_.bottom - rcLayerList_.top) / S(44));
+    for (int i = 0; i < (int)scene_.layers.size(); ++i) {
+        if (i < layerScroll_ || i >= layerScroll_ + visible) continue;
+        RECT row{rcLayerList_.left, rcLayerList_.top + (i - layerScroll_) * S(44),
+                 rcLayerList_.right, rcLayerList_.top + (i - layerScroll_ + 1) * S(44) - S(2)};
+        bool sel = i == SelectedLayerIndex();
+        bool hovered = hover_.id == UiId::SceneLayer && hover_.row == i;
+        if (sel) {
+            FillRound(g, row, S(kRadiusControl), theme_.accentSubtle);
+            RECT bar{row.left + S(1), row.top + S(8), row.left + S(4), row.bottom - S(8)};
+            FillRound(g, bar, S(2), theme_.accent);
+        } else if (hovered) {
+            FillRound(g, row, S(kRadiusControl), theme_.hover);
+        }
+        const SceneLayer& layer = scene_.layers[i];
+        std::wstring title = layer.title.empty() ? layer.process : layer.title;
+        if (title.empty()) title = FormatString(L().sceneLayersFmt, i + 1);
+        RECT titleRc{row.left + S(12), row.top + S(4), row.right - S(64), row.bottom - S(4)};
+        DrawLabel(g, title, fontSmallStrong_,
+                  sel ? theme_.textPrimary : theme_.textSecondary, titleRc, StringAlignmentNear,
+                  StringTrimmingEllipsisPath);
+        RECT pct{row.right - S(56), row.top, row.right - S(24), row.bottom};
+        DrawLabel(g, FormatString(L"%d%%", (int)std::lround(layer.opacity * 100.0f)), fontTiny_,
+                  theme_.textTertiary, pct, StringAlignmentFar);
+        if (!layer.audio) {
+            RECT mute{row.right - S(22), row.top, row.right - S(6), row.bottom};
+            DrawGlyph(g, kGlyphMute, fontIconSmall_, theme_.textTertiary, mute);
+        }
+    }
+
+    if (SelectedLayerIndex() >= 0) {
+        const SceneLayer& layer = scene_.layers[SelectedLayerIndex()];
+        RECT opacityLabel = rcSceneOpacityLabel_;
+        DrawLabel(g, L().sceneOpacity, fontSmall_, theme_.textSecondary, opacityLabel);
+        RECT pctRc = opacityLabel;
+        DrawLabel(g, FormatString(L"%d%%", (int)std::lround(layer.opacity * 100.0f)),
+                  fontSmall_, theme_.textTertiary, pctRc, StringAlignmentFar);
+        DrawSlider(g, rcSceneOpacity_, layer.opacity, !recording_ && !stopping_);
+
+        DrawLabel(g, L().sceneKey, fontSmall_, theme_.textSecondary, rcSceneKeyLabel_);
+        int keyColors[4] = {0, 1, 2, 3};
+        Color swatch[4] = {Rgb(128, 128, 128), Rgb(55, 190, 110), Rgb(214, 86, 208),
+                           Rgb(64, 132, 240)};
+        int gap = S(6);
+        int sw = (rcSceneKey_.right - rcSceneKey_.left - gap * 3) / 4;
+        for (int i = 0; i < 4; ++i) {
+            RECT box{rcSceneKey_.left + i * (sw + gap), rcSceneKey_.top,
+                     rcSceneKey_.left + i * (sw + gap) + sw, rcSceneKey_.bottom};
+            bool sel = layer.key == keyColors[i];
+            FillRound(g, box, S(kRadiusControl), swatch[i]);
+            if (sel) StrokeRound(g, box, S(kRadiusControl), theme_.textPrimary, S(2));
+            else StrokeRound(g, box, S(kRadiusControl), WithAlpha(Rgb(0, 0, 0), 40), S(1));
+        }
+
+        RECT audioLabel{rcInspector_.left + S(14), rcSceneAudio_.top - S(4),
+                        rcSceneAudio_.left - S(10), rcSceneAudio_.bottom + S(4)};
+        DrawLabel(g, L().sceneAudio, fontSmall_, theme_.textPrimary, audioLabel);
+        DrawSwitch(g, rcSceneAudio_, layer.audio, !recording_ && !stopping_, SegSceneKey);
+
+        DrawIconButton(g, rcLayerUp_, kGlyphUp, !recording_ && SelectedLayerIndex() > 0,
+                       hover_.id == UiId::SceneUp, false);
+        DrawIconButton(g, rcLayerDown_, kGlyphDown,
+                       !recording_ && SelectedLayerIndex() + 1 < (int)scene_.layers.size(),
+                       hover_.id == UiId::SceneDown, false);
+        DrawIconButton(g, rcSceneRemove_, kGlyphDelete, !recording_,
+                       hover_.id == UiId::SceneRemove, false);
+    } else {
+        RECT empty{rcInspector_.left + S(16), rcLayerList_.bottom + S(16),
+                   rcInspector_.right - S(16), rcInspector_.bottom - S(16)};
+        DrawLabel(g, L().noLayerSelected, fontSmall_, theme_.textTertiary, empty,
+                  StringAlignmentNear, StringTrimmingEllipsisCharacter, true);
+    }
+
+    if (focused_ == UiId::SceneLayer && SelectedLayerIndex() >= 0) {
+        int i = SelectedLayerIndex();
+        if (i >= layerScroll_) {
+            RECT row{rcLayerList_.left, rcLayerList_.top + (i - layerScroll_) * S(44),
+                     rcLayerList_.right, rcLayerList_.top + (i - layerScroll_ + 1) * S(44) - S(2)};
+            DrawFocusRing(g, row, S(kRadiusControl));
+        }
+    }
+    if (focused_ == UiId::SceneOpacity) DrawFocusRing(g, rcSceneOpacity_, S(kRadiusControl));
+    if (focused_ == UiId::SceneAudio) DrawFocusRing(g, rcSceneAudio_, S(kRadiusControl));
+    if (focused_ == UiId::SceneUp) DrawFocusRing(g, rcLayerUp_, S(kRadiusControl));
+    if (focused_ == UiId::SceneDown) DrawFocusRing(g, rcLayerDown_, S(kRadiusControl));
+    if (focused_ == UiId::SceneRemove) DrawFocusRing(g, rcSceneRemove_, S(kRadiusControl));
+}
+
+void App::UpdateHover(Hit hit) {
+    if (hit.id == hover_.id && hit.row == hover_.row) return;
+    UiId previous = hover_.id;
+    hover_ = hit;
+    StartAnimations();
+    InvalidateHoverChange(previous, hit.id);
+}
+
+void App::InvalidateOf(UiId id) {
+    RECT rc = RectOf(id);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    InflateRect(&rc, S(2), S(2));
+    InvalidateRect(hwnd_, &rc, FALSE);
+}
+
+void App::InvalidateHoverChange(UiId previous, UiId next) {
+    RECT a = previous == UiId::None ? RECT{} : RectOf(previous);
+    RECT b = next == UiId::None ? RECT{} : RectOf(next);
+    bool hasA = a.right > a.left && a.bottom > a.top;
+    bool hasB = b.right > b.left && b.bottom > b.top;
+    if (!hasA && !hasB) {
+        // Rows and canvases have no fixed rectangle; a full repaint is correct
+        // and still cheap because it only happens when the pointer changes cell.
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    RECT rc = hasA ? a : b;
+    if (hasA && hasB) UnionRect(&rc, &a, &b);
+    InflateRect(&rc, S(3), S(3));
+    InvalidateRect(hwnd_, &rc, FALSE);
+}
+
+int App::MenuVisibleRows() const {
+    int h = rcMenuList_.bottom - rcMenuList_.top;
+    return std::max(1, h / S(kRowHeight));
+}
+
+void App::StartAnimations() {
+    if (!hwnd_) return;
+    if (!lastAnimMs_) lastAnimMs_ = GetTickCount64();
+    if (!animTimerRunning_) {
+        // 60 Hz is enough for the springs; the default 15.6 ms timer resolution
+        // is fine and avoids raising the system-wide timer resolution (which
+        // hurts battery life and every other process).
+        SetTimer(hwnd_, kTimerAnim, 16, nullptr);
+        animTimerRunning_ = true;
+    }
+}
+
+void App::StopAnimations() {
+    if (!animTimerRunning_) return;
+    KillTimer(hwnd_, kTimerAnim);
+    animTimerRunning_ = false;
+    lastAnimMs_ = 0;
+}
+
+bool App::AnimationsActive() const {
+    if (themeT_ < 1.0f || pageT_ < 1.0f) return true;
+    if (recording_ || starting_ || stopping_) return true;
+    if (settingsAnim_.Active() || menuAnim_.Active() || layerScrollAnim_.Active()) return true;
+    for (int i = 0; i < SegCount; ++i) {
+        if (segInit_[i] && (std::fabs(segAnim_[i] - segTarget_[i]) > 0.001f ||
+                            std::fabs(segVel_[i]) > 0.01f))
+            return true;
+    }
+    for (const auto& entry : hoverAnim_) {
+        if (entry.second.Active()) return true;
+    }
+    if (hud_ && IsWindowVisible(hud_) &&
+        (hudPauseAnim_.Active() || hudStopAnim_.Active() ||
+         std::fabs(hudAppear_ - (recording_ ? 1.0f : 0.0f)) > 0.01f))
+        return true;
+    return false;
+}
+
+void App::TickAnimations() {
+    UINT64 now = GetTickCount64();
+    float dt = lastAnimMs_ ? (float)(now - lastAnimMs_) / 1000.0f : 0.016f;
+    lastAnimMs_ = now;
+    dt = std::clamp(dt, 0.001f, 0.05f);
+    animDt_ = dt;
+
+    if (themeT_ < 1.0f) {
+        themeT_ = std::min(1.0f, themeT_ + dt / 0.24f);
+        theme_ = LerpTheme(themeFrom_, themeTo_, EaseInOutCubic(themeT_));
+        if (themeT_ >= 1.0f) ApplyDwmAttributes();
+    }
+
+    if (pageT_ < 1.0f) pageT_ = std::min(1.0f, pageT_ + dt / 0.22f);
+
+    int target = (int)hover_.id;
+    if (target != (int)UiId::None && hoverAnim_.find(target) == hoverAnim_.end())
+        hoverAnim_[target].Reset(0.0f);
+    for (auto& entry : hoverAnim_) {
+        entry.second.target = (entry.first == target) ? 1.0f : 0.0f;
+        entry.second.Step(dt, 430.0f, 34.0f);
+    }
+    for (auto it = hoverAnim_.begin(); it != hoverAnim_.end();) {
+        if (it->first != target && !it->second.Active() && it->second.value < 0.004f)
+            it = hoverAnim_.erase(it);
+        else
+            ++it;
+    }
+
+    for (int i = 0; i < SegCount; ++i) {
+        if (!segInit_[i]) continue;
+        float force = (segTarget_[i] - segAnim_[i]) * 560.0f - segVel_[i] * 40.0f;
+        segVel_[i] += force * dt;
+        segAnim_[i] += segVel_[i] * dt;
+        if (std::fabs(segTarget_[i] - segAnim_[i]) < 0.0008f &&
+            std::fabs(segVel_[i]) < 0.008f) {
+            segAnim_[i] = segTarget_[i];
+            segVel_[i] = 0.0f;
+        }
+    }
+
+    settingsAnim_.target = settingsOpen_ ? 1.0f : 0.0f;
+    settingsAnim_.Step(dt, 520.0f, 40.0f);
+    menuAnim_.target = sourceMenuOpen_ ? 1.0f : 0.0f;
+    menuAnim_.Step(dt, 520.0f, 40.0f);
+    layerScrollAnim_.target = (float)layerScroll_;
+    layerScrollAnim_.Step(dt, 360.0f, 34.0f);
+
+    pulseT_ += dt;
+    if (pulseT_ > 1000.0f) pulseT_ -= 1000.0f;
+
+    if (hud_ && IsWindowVisible(hud_)) {
+        hudPauseAnim_.target = hudHoverPause_ ? 1.0f : 0.0f;
+        hudStopAnim_.target = hudHoverStop_ ? 1.0f : 0.0f;
+        hudPauseAnim_.Step(dt, 520.0f, 36.0f);
+        hudStopAnim_.Step(dt, 520.0f, 36.0f);
+        float goal = recording_ ? 1.0f : 0.0f;
+        hudAppear_ += (goal - hudAppear_) * std::min(1.0f, dt * 12.0f);
+        if (now - lastHudAnimMs_ >= 33) {
+            lastHudAnimMs_ = now;
+            UpdateHud();
+        }
+    } else {
+        hudAppear_ = 0.0f;
+    }
+
+    if (!AnimationsActive()) {
+        StopAnimations();
+        // The frame on screen was painted while the springs were still a hair
+        // away from their targets: the settings panel is drawn a few pixels
+        // out and the scrim has already faded, so the window keeps a "stuck"
+        // panel (and the click that should close it seems to do nothing).
+        // Paint the settled state once before parking the timer.
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    TickInvalidateRegion();
+}
+
+void App::TickInvalidateRegion() {
+    if (!hwnd_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
+        if (hwnd_ && recording_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_))
+            InvalidateRect(hwnd_, &rcTimer_, FALSE);
+        return;
+    }
+
+    // Page/theme/overlay transitions touch the whole surface; everything else
+    // only repaints the control that is moving.
+    if (themeT_ < 1.0f || pageT_ < 1.0f || settingsAnim_.Active() || menuAnim_.Active()) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    for (int i = 0; i < SegCount; ++i) {
+        if (!segInit_[i]) continue;
+        if (std::fabs(segAnim_[i] - segTarget_[i]) > 0.001f || std::fabs(segVel_[i]) > 0.01f) {
+            const RECT& rc = segRect_[i];
+            if (rc.right > rc.left) InvalidateRect(hwnd_, &rc, FALSE);
+        }
+    }
+
+    bool full = false;
+    for (const auto& entry : hoverAnim_) {
+        if (!entry.second.Active() && entry.second.value < 0.004f) continue;
+        RECT rc = RectOf((UiId)entry.first);
+        if (rc.right <= rc.left) {
+            full = true;
+            break;
+        }
+        InflateRect(&rc, S(2), S(2));
+        InvalidateRect(hwnd_, &rc, FALSE);
+    }
+    if (full) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    if (layerScrollAnim_.Active()) InvalidateRect(hwnd_, &rcLayerList_, FALSE);
+    if (recording_) InvalidateRect(hwnd_, &rcTimer_, FALSE);
+}
+
+float App::HoverT(UiId id) const {
+    auto it = hoverAnim_.find((int)id);
+    return it == hoverAnim_.end() ? 0.0f : it->second.value;
+}
+
+float App::SegPos(int slot, float target) {
+    if (slot < 0 || slot >= SegCount) return target;
+    if (!segInit_[slot]) {
+        segInit_[slot] = true;
+        segAnim_[slot] = target;
+        segTarget_[slot] = target;
+        segVel_[slot] = 0.0f;
+        return target;
+    }
+    segTarget_[slot] = target;
+    return segAnim_[slot];
+}
+
+int App::SegmentIndex(const RECT& rc, int count, POINT pt) const {
+    if (count <= 0) return 0;
+    int width = rc.right - rc.left;
+    if (width <= 0) return 0;
+    int index = (pt.x - rc.left) * count / width;
+    return std::clamp(index, 0, count - 1);
+}
+
+Hit App::HitTest(POINT pt) const {
+    if (settingsOpen_ || settingsAnim_.value > 0.001f) {
+        // The panel is painted slid by a few pixels while it animates; hit-test
+        // in the same space so the close button responds immediately.
+        POINT hitPt = pt;
+        float eased = EaseOutCubic(std::clamp(settingsAnim_.value, 0.0f, 1.0f));
+        hitPt.x -= (int)std::lround((1.0f - eased) * (float)S(28));
+        if (!PtInRect(&rcSetPanel_, hitPt)) return {UiId::SettingsScrim, -1};
+        if (PtInRect(&rcSetClose_, hitPt)) return {UiId::SettingsClose, -1};
+        if (PtInRect(&rcSetTheme_, hitPt)) {
+            int i = SegmentIndex(rcSetTheme_, 3, hitPt);
+            return {i == 0 ? UiId::ThemeSystem : (i == 1 ? UiId::ThemeLight : UiId::ThemeDark), -1};
+        }
+        if (PtInRect(&rcSetLang_, hitPt))
+            return {SegmentIndex(rcSetLang_, 2, hitPt) == 0 ? UiId::LangVi : UiId::LangEn, -1};
+        if (PtInRect(&rcSetFps_, hitPt))
+            return {SegmentIndex(rcSetFps_, 2, hitPt) == 0 ? UiId::Fps30 : UiId::Fps60, -1};
+        if (PtInRect(&rcSetQuality_, hitPt))
+            return {SegmentIndex(rcSetQuality_, 2, hitPt) == 0 ? UiId::QualityStandard
+                                                              : UiId::QualityHigh, -1};
+        if (PtInRect(&rcSetFolder_, hitPt)) return {UiId::Folder, -1};
+        if (PtInRect(&rcSetMin_, hitPt)) return {UiId::MinimizeToggle, -1};
+        if (PtInRect(&rcSetTray_, hitPt)) return {UiId::TrayToggle, -1};
+        if (PtInRect(&rcSetScene_, hitPt)) return {UiId::SceneEdit, -1};
+        if (PtInRect(&rcSetLog_, hitPt)) return {UiId::OpenLog, -1};
+        return {UiId::SettingsPanel, -1};
+    }
+
+    if (sourceMenuOpen_ || menuAnim_.value > 0.001f) {
+        POINT hitPt = pt;
+        float eased = EaseOutCubic(std::clamp(menuAnim_.value, 0.0f, 1.0f));
+        hitPt.y -= (int)std::lround((1.0f - eased) * (float)S(10));
+        if (PtInRect(&rcMenuRefresh_, hitPt)) return {UiId::MenuRefresh, -1};
+        if (PtInRect(&rcMenuList_, hitPt)) {
+            int row = menuScroll_ + (hitPt.y - rcMenuList_.top) / S(kRowHeight);
+            if (row >= 0 && row < (int)menuRows_.size()) {
+                if (menuRows_[row].kind == 2 && hitPt.x >= rcMenu_.right - S(44))
+                    return {UiId::MenuSceneEdit, row};
+                return {UiId::MenuRow, row};
+            }
+        }
+        if (PtInRect(&rcSource_, hitPt)) return {UiId::SourceCard, -1};
+        return {UiId::MenuScrim, -1};
+    }
+
+    if (view_ == View::Scene) {
+        if (PtInRect(&rcBack_, pt)) return {UiId::Back, -1};
+        if (PtInRect(&rcSceneBgBtn_, pt)) return {UiId::SceneBg, -1};
+        if (PtInRect(&rcSceneAdd_, pt)) return {UiId::SceneAdd, -1};
+        if (PtInRect(&rcSceneClear_, pt)) return {UiId::SceneClear, -1};
+        if (PtInRect(&rcLayerList_, pt)) {
+            int row = layerScroll_ + (pt.y - rcLayerList_.top) / S(44);
+            if (row >= 0 && row < (int)scene_.layers.size()) return {UiId::SceneLayer, row};
+        }
+        if (SelectedLayerIndex() >= 0) {
+            if (PtInRect(&rcSceneOpacity_, pt)) return {UiId::SceneOpacity, -1};
+            if (PtInRect(&rcSceneKey_, pt)) return {UiId::SceneKey, -1};
+            if (PtInRect(&rcSceneAudio_, pt)) return {UiId::SceneAudio, -1};
+            if (PtInRect(&rcLayerUp_, pt)) return {UiId::SceneUp, -1};
+            if (PtInRect(&rcLayerDown_, pt)) return {UiId::SceneDown, -1};
+            if (PtInRect(&rcSceneRemove_, pt)) return {UiId::SceneRemove, -1};
+        }
+        if (PtInRect(&sceneView_, pt)) {
+            for (int i = (int)scene_.layers.size() - 1; i >= 0; --i) {
+                RECT layerRect = LayerRectOnCanvas(scene_.layers[i]);
+                bool onHandle = false;
+                for (int corner = 0; corner < 4; ++corner) {
+                    RECT handle = LayerHandle(i, corner);
+                    if (PtInRect(&handle, pt)) onHandle = true;
+                }
+                if (onHandle || PtInRect(&layerRect, pt)) return {UiId::SceneCanvas, i};
+            }
+            return {UiId::SceneCanvas, -1};
+        }
+        return {};
+    }
+
+    if (PtInRect(&rcGear_, pt)) return {UiId::SettingsButton, -1};
+    if (PtInRect(&rcSource_, pt)) return {UiId::SourceCard, -1};
+    int audioCount = AudioOptionCount();
+    for (int i = 0; i < audioCount; ++i) {
+        if (PtInRect(&rcAudio_[i], pt)) return {AudioUiId(AudioOptionMode(i)), -1};
+    }
+    if (PtInRect(&rcRecord_, pt) && !starting_ && !stopping_) return {UiId::Record, -1};
+    if (PtInRect(&rcPause_, pt)) return {UiId::Pause, -1};
+    if (PtInRect(&rcStop_, pt)) return {UiId::Stop, -1};
+    if (!lastFile_.empty() && PtInRect(&rcFooterLink_, pt)) return {UiId::LastFile, -1};
+    return {};
+}
+
+RECT App::RectOf(UiId id) const {
+    switch (id) {
+    case UiId::SettingsButton:
+        return rcGear_;
+    case UiId::SourceCard:
+        return rcSource_;
+    case UiId::AudioApp:
+    case UiId::AudioSystem:
+    case UiId::AudioBoth:
+    case UiId::AudioNone: {
+        int count = AudioOptionCount();
+        for (int i = 0; i < count; ++i) {
+            if (AudioUiId(AudioOptionMode(i)) == id) return rcAudio_[i];
+        }
+        return rcAudio_[0];
+    }
+    case UiId::Record:
+        return rcRecord_;
+    case UiId::Pause:
+        return rcPause_;
+    case UiId::Stop:
+        return rcStop_;
+    case UiId::LastFile:
+        return rcFooterLink_;
+    case UiId::SettingsClose:
+        return rcSetClose_;
+    case UiId::ThemeSystem:
+    case UiId::ThemeLight:
+    case UiId::ThemeDark:
+        return rcSetTheme_;
+    case UiId::LangVi:
+    case UiId::LangEn:
+        return rcSetLang_;
+    case UiId::Fps30:
+    case UiId::Fps60:
+        return rcSetFps_;
+    case UiId::QualityStandard:
+    case UiId::QualityHigh:
+        return rcSetQuality_;
+    case UiId::Folder:
+        return rcSetFolder_;
+    case UiId::MinimizeToggle:
+        return rcSetMin_;
+    case UiId::TrayToggle:
+        return rcSetTray_;
+    case UiId::SceneEdit:
+        return view_ == View::Scene ? rcSceneAdd_ : rcSetScene_;
+    case UiId::OpenLog:
+        return rcSetLog_;
+    case UiId::Back:
+        return rcBack_;
+    case UiId::SceneBg:
+        return rcSceneBgBtn_;
+    case UiId::SceneAdd:
+        return rcSceneAdd_;
+    case UiId::SceneClear:
+        return rcSceneClear_;
+    case UiId::SceneOpacity:
+        return rcSceneOpacity_;
+    case UiId::SceneKey:
+        return rcSceneKey_;
+    case UiId::SceneAudio:
+        return rcSceneAudio_;
+    case UiId::SceneUp:
+        return rcLayerUp_;
+    case UiId::SceneDown:
+        return rcLayerDown_;
+    case UiId::SceneRemove:
+        return rcSceneRemove_;
+    case UiId::SceneCanvas:
+        return rcSceneCanvasCard_;
+    case UiId::SceneLayer:
+        return rcLayerList_;
+    case UiId::MenuRow:
+    case UiId::MenuSceneEdit:
+    case UiId::MenuRefresh:
+        return rcMenu_;
+    default:
+        return RECT{};
+    }
+}
+
+std::vector<UiId> App::FocusOrder() const {
+    if (settingsOpen_) {
+        return {UiId::SettingsClose, UiId::ThemeSystem, UiId::LangVi, UiId::Fps30,
+                UiId::QualityStandard, UiId::Folder, UiId::MinimizeToggle, UiId::TrayToggle,
+                UiId::SceneEdit, UiId::OpenLog};
+    }
+    if (view_ == View::Scene) {
+        std::vector<UiId> order{UiId::Back, UiId::SceneBg, UiId::SceneAdd, UiId::SceneClear};
+        if (SelectedLayerIndex() >= 0) {
+            order.push_back(UiId::SceneLayer);
+            order.push_back(UiId::SceneCanvas);
+            order.push_back(UiId::SceneOpacity);
+            order.push_back(UiId::SceneKey);
+            order.push_back(UiId::SceneAudio);
+            order.push_back(UiId::SceneUp);
+            order.push_back(UiId::SceneDown);
+            order.push_back(UiId::SceneRemove);
+        }
+        return order;
+    }
+    std::vector<UiId> order{UiId::SettingsButton, UiId::SourceCard};
+    int count = AudioOptionCount();
+    for (int i = 0; i < count; ++i) order.push_back(AudioUiId(AudioOptionMode(i)));
+    if (recording_) {
+        order.push_back(UiId::Pause);
+        order.push_back(UiId::Stop);
+    } else {
+        order.push_back(UiId::Record);
+    }
+    if (!lastFile_.empty()) order.push_back(UiId::LastFile);
+    return order;
+}
+
+void App::MoveFocus(int direction) {
+    auto order = FocusOrder();
+    if (order.empty()) return;
+    int count = (int)order.size();
+    int index = -1;
+    for (int i = 0; i < count; ++i) {
+        if (order[i] == focused_) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0) index = direction > 0 ? -1 : 0;
+    index = ((index + direction) % count + count) % count;
+    focused_ = order[index];
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::HandleArrowKey(int vk) {
+    if (focused_ == UiId::None) {
+        auto order = FocusOrder();
+        if (!order.empty()) focused_ = order[0];
+    }
+
+    if (settingsOpen_) {
+        if (focused_ == UiId::ThemeSystem || focused_ == UiId::ThemeLight ||
+            focused_ == UiId::ThemeDark) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            int value = themeMode_ == ThemeMode::System ? 0 : (themeMode_ == ThemeMode::Light ? 1 : 2);
+            value = std::clamp(value + (vk == VK_LEFT ? -1 : 1), 0, 2);
+            themeMode_ = value == 0 ? ThemeMode::System
+                                    : (value == 1 ? ThemeMode::Light : ThemeMode::Dark);
+            focused_ = value == 0 ? UiId::ThemeSystem
+                                  : (value == 1 ? UiId::ThemeLight : UiId::ThemeDark);
+            SaveSettings();
+            ApplyTheme(true);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::LangVi || focused_ == UiId::LangEn) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            lang_ = vk == VK_LEFT ? Lang::Vi : Lang::En;
+            focused_ = lang_ == Lang::En ? UiId::LangEn : UiId::LangVi;
+            SaveSettings();
+            UpdateStatusText();
+            UpdateHud();
+            Layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::Fps30 || focused_ == UiId::Fps60) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            fps_ = vk == VK_LEFT ? 30 : 60;
+            focused_ = fps_ == 60 ? UiId::Fps60 : UiId::Fps30;
+            SaveSettings();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::QualityStandard || focused_ == UiId::QualityHigh) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            highQuality_ = vk == VK_RIGHT;
+            focused_ = highQuality_ ? UiId::QualityHigh : UiId::QualityStandard;
+            SaveSettings();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::MinimizeToggle || focused_ == UiId::TrayToggle) {
+            if (vk == VK_LEFT || vk == VK_RIGHT) Activate(focused_);
+            return;
+        }
+        return;
+    }
+
+    if (view_ == View::Scene) {
+        if (focused_ == UiId::SceneLayer) {
+            if (vk != VK_UP && vk != VK_DOWN) return;
+            if (scene_.layers.empty()) return;
+            int current = std::max(0, SelectedLayerIndex());
+            int next = std::clamp(current + (vk == VK_UP ? -1 : 1), 0,
+                                  (int)scene_.layers.size() - 1);
+            selectedLayer_ = next;
+            int visible = std::max(1, (int)(rcLayerList_.bottom - rcLayerList_.top) / S(44));
+            if (next < layerScroll_) layerScroll_ = next;
+            if (next >= layerScroll_ + visible) layerScroll_ = next - visible + 1;
+            layerScrollAnim_.target = (float)layerScroll_;
+            StartAnimations();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::SceneCanvas) {
+            int index = SelectedLayerIndex();
+            if (index < 0) return;
+            if (vk != VK_LEFT && vk != VK_RIGHT && vk != VK_UP && vk != VK_DOWN) return;
+            float step = (GetKeyState(VK_SHIFT) & 0x8000) ? 0.02f : 0.005f;
+            NormRect& rect = scene_.layers[index].rect;
+            if (vk == VK_LEFT) rect.x -= step;
+            if (vk == VK_RIGHT) rect.x += step;
+            if (vk == VK_UP) rect.y -= step;
+            if (vk == VK_DOWN) rect.y += step;
+            rect.x = std::clamp(rect.x, 0.02f - rect.w, 0.98f);
+            rect.y = std::clamp(rect.y, 0.02f - rect.h, 0.98f);
+            SaveScene();
+            PushSceneToRecorder();
+            InvalidateRect(hwnd_, &sceneView_, FALSE);
+            return;
+        }
+        if (focused_ == UiId::SceneOpacity || focused_ == UiId::SceneKey) {
+            if (vk != VK_LEFT && vk != VK_RIGHT) return;
+            int index = SelectedLayerIndex();
+            if (index < 0) return;
+            if (focused_ == UiId::SceneOpacity) {
+                float value = scene_.layers[index].opacity + (vk == VK_RIGHT ? 0.05f : -0.05f);
+                scene_.layers[index].opacity = std::clamp(value, 0.05f, 1.0f);
+            } else {
+                int key = scene_.layers[index].key + (vk == VK_RIGHT ? 1 : -1);
+                scene_.layers[index].key = (key + 4) % 4;
+            }
+            SaveScene();
+            PushSceneToRecorder();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (focused_ == UiId::SceneAudio) {
+            if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN)
+                Activate(UiId::SceneAudio);
+            return;
+        }
+        if (focused_ == UiId::SceneUp || focused_ == UiId::SceneDown) {
+            if (vk == VK_LEFT || vk == VK_RIGHT) MoveSelectedLayer(focused_ == UiId::SceneUp ? -1 : 1);
+            return;
+        }
+        return;
+    }
+
+    if (focused_ == UiId::AudioApp || focused_ == UiId::AudioSystem ||
+        focused_ == UiId::AudioBoth || focused_ == UiId::AudioNone) {
+        if (vk != VK_UP && vk != VK_DOWN && vk != VK_LEFT && vk != VK_RIGHT) return;
+        int delta = (vk == VK_UP || vk == VK_LEFT) ? -1 : 1;
+        int count = AudioOptionCount();
+        int next = std::clamp(AudioSelectedIndex() + delta, 0, count - 1);
+        audioMode_ = AudioOptionMode(next);
+        focused_ = AudioUiId(audioMode_);
+        SaveSettings();
+        UpdateStatusText();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+}
+
+void App::Activate(UiId id) {
+    if (stopping_) return;
+    bool busy = recording_ || starting_;
+
+    switch (id) {
+    case UiId::SettingsButton:
+        OpenSettings(!settingsOpen_);
+        break;
+    case UiId::SettingsClose:
+    case UiId::SettingsScrim:
+        OpenSettings(false);
+        break;
+    case UiId::SettingsPanel:
+        break;
+    case UiId::ThemeSystem:
+    case UiId::ThemeLight:
+    case UiId::ThemeDark:
+        themeMode_ = id == UiId::ThemeSystem ? ThemeMode::System
+                     : (id == UiId::ThemeLight ? ThemeMode::Light : ThemeMode::Dark);
+        SaveSettings();
+        ApplyTheme(true);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::LangVi:
+    case UiId::LangEn:
+        lang_ = id == UiId::LangEn ? Lang::En : Lang::Vi;
+        SaveSettings();
+        UpdateStatusText();
+        UpdateHud();
+        Layout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::Fps30:
+        fps_ = 30;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::Fps60:
+        fps_ = 60;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::QualityStandard:
+        highQuality_ = false;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::QualityHigh:
+        highQuality_ = true;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::Folder:
+        if (!busy) ChooseFolder();
+        break;
+    case UiId::MinimizeToggle:
+        if (busy) break;
+        minimizeOnStart_ = !minimizeOnStart_;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::TrayToggle:
+        closeToTray_ = !closeToTray_;
+        SaveSettings();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::SceneEdit:
+        if (busy) break;
+        sceneMode_ = true;
+        screenMode_ = false;
+        SaveSettings();
+        view_ = View::Scene;
+        OnViewChanged();
+        break;
+    case UiId::OpenLog:
+        OpenLog();
+        break;
+    case UiId::SourceCard:
+        if (!busy) OpenSourceMenu(!sourceMenuOpen_);
+        break;
+    case UiId::MenuScrim:
+        OpenSourceMenu(false);
+        break;
+    case UiId::MenuRefresh:
+        RequestSourceScan(true);
+        break;
+    case UiId::MenuRow:
+        ActivateMenuRow(menuFocus_);
+        break;
+    case UiId::MenuSceneEdit:
+        if (busy) break;
+        if (menuFocus_ >= 0 && menuFocus_ < (int)menuRows_.size() &&
+            menuRows_[menuFocus_].kind == 2) {
+            selectedWindow_ = nullptr;
+            screenMode_ = false;
+            sceneMode_ = true;
+            SaveSettings();
+        }
+        OpenSourceMenu(false);
+        view_ = View::Scene;
+        OnViewChanged();
+        break;
+    case UiId::AudioApp:
+    case UiId::AudioSystem:
+    case UiId::AudioBoth:
+    case UiId::AudioNone:
+        if (busy) break;
+        audioMode_ = id == UiId::AudioApp ? 0
+                     : (id == UiId::AudioSystem ? 1 : (id == UiId::AudioBoth ? 3 : 2));
+        SaveSettings();
+        UpdateStatusText();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UiId::Record:
+        if (!busy) ToggleRecording();
+        break;
+    case UiId::Pause:
+        TogglePause();
+        break;
+    case UiId::Stop:
+        StopRecording();
+        break;
+    case UiId::LastFile:
+        if (!lastFile_.empty()) OpenOutputFolder(true);
+        break;
+    case UiId::Back:
+        view_ = View::Home;
+        OnViewChanged();
+        break;
+    case UiId::SceneBg:
+        if (!busy) ChooseSceneBackground();
+        break;
+    case UiId::SceneAdd:
+        if (!busy) AddSceneLayer();
+        break;
+    case UiId::SceneClear:
+        if (!busy && !scene_.layers.empty()) {
+            scene_.layers.clear();
+            selectedLayer_ = -1;
+            layerScroll_ = 0;
+            SaveScene();
+            UpdatePreview(true);
+            Layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    case UiId::SceneUp:
+        MoveSelectedLayer(-1);
+        break;
+    case UiId::SceneDown:
+        MoveSelectedLayer(1);
+        break;
+    case UiId::SceneRemove:
+        RemoveSelectedLayer();
+        break;
+    case UiId::SceneAudio:
+        if (!busy) {
+            int index = SelectedLayerIndex();
+            if (index >= 0) {
+                // Audio only affects the recorder; the live preview does not
+                // need a capture restart for it.
+                scene_.layers[index].audio = !scene_.layers[index].audio;
+                SaveScene();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+        break;
+    case UiId::SceneKey: {
+        int index = SelectedLayerIndex();
+        if (!busy && index >= 0) {
+            scene_.layers[index].key = (scene_.layers[index].key + 1) % 4;
+            SaveScene();
+            PushSceneToRecorder();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    }
+    case UiId::SceneCanvas:
+    case UiId::SceneLayer:
+    case UiId::SceneOpacity:
+        break;
+    default:
+        break;
+    }
+}
+
+void App::OpenSettings(bool open) {
+    if (open == settingsOpen_) return;
+    settingsOpen_ = open;
+    if (open) {
+        sourceMenuOpen_ = false;
+        menuAnim_.target = 0.0f;
+        focused_ = UiId::SettingsClose;
+        LayoutSettings();
+    }
+    if (!open) focused_ = UiId::SettingsButton;
+    settingsAnim_.target = open ? 1.0f : 0.0f;
+    StartAnimations();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::OpenSourceMenu(bool open) {
+    if (open == sourceMenuOpen_) return;
+    if (open && (recording_ || starting_ || stopping_)) return;
+    if (open) {
+        settingsOpen_ = false;
+        settingsAnim_.target = 0.0f;
+        BuildSourceMenu();
+        LayoutSourceMenu();
+        menuScroll_ = 0;
+        menuFocus_ = -1;
+        for (int i = 0; i < (int)menuRows_.size(); ++i) {
+            const SourceRow& row = menuRows_[i];
+            if (row.kind == 0 && screenMode_ && row.index == selectedMonitor_) menuFocus_ = i;
+            if (row.kind == 1 && !screenMode_ && !sceneMode_ && row.index >= 0 &&
+                row.index < (int)windows_.size() && windows_[row.index].hwnd == selectedWindow_)
+                menuFocus_ = i;
+            if (row.kind == 2 && sceneMode_) menuFocus_ = i;
+        }
+        if (menuFocus_ >= 0) EnsureMenuRowVisible(menuFocus_);
+        focused_ = UiId::SourceCard;
+    }
+    if (!open) focused_ = UiId::SourceCard;
+    sourceMenuOpen_ = open;
+    menuAnim_.target = open ? 1.0f : 0.0f;
+    StartAnimations();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void App::BuildSourceMenu() {
+    menuRows_.clear();
+    for (int i = 0; i < (int)monitors_.size(); ++i) {
+        const MonitorEntry& monitor = monitors_[i];
+        std::wstring name = monitor.name;
+        if (lang_ == Lang::En && name.rfind(L"Màn hình", 0) == 0)
+            name = L"Display" + name.substr(8);
+        std::wstring sub = FormatString(L"%u × %u", (UINT)(monitor.rect.right - monitor.rect.left),
+                                        (UINT)(monitor.rect.bottom - monitor.rect.top));
+        menuRows_.push_back({0, i, name, sub});
+    }
+    for (int i = 0; i < (int)windows_.size(); ++i) {
+        std::wstring title = windows_[i].title;
+        if (title.empty()) title = windows_[i].process;
+        if (title.empty()) continue;
+        menuRows_.push_back({1, i, title, windows_[i].process});
+    }
+    std::wstring sceneSub = scene_.layers.empty()
+                                ? FormatString(L"%d", 0)
+                                : FormatString(L().sceneLayersFmt, (int)scene_.layers.size());
+    if (scene_.layers.empty()) sceneSub = L().sceneNoBg;
+    menuRows_.push_back({2, -1, L().sourceScene, sceneSub});
+
+    if (menuFocus_ >= (int)menuRows_.size()) menuFocus_ = (int)menuRows_.size() - 1;
+}
+
+void App::EnsureMenuRowVisible(int row) {
+    int visible = MenuVisibleRows();
+    if (row < menuScroll_) menuScroll_ = row;
+    if (row >= menuScroll_ + visible) menuScroll_ = row - visible + 1;
+    int maxScroll = std::max(0, (int)menuRows_.size() - visible);
+    menuScroll_ = std::clamp(menuScroll_, 0, maxScroll);
+}
+
+void App::ActivateMenuRow(int row) {
+    if (row < 0 || row >= (int)menuRows_.size() || recording_ || starting_ || stopping_) return;
+    SourceRow item = menuRows_[row];
+    if (item.kind == 0) {
+        if (item.index < 0 || item.index >= (int)monitors_.size()) return;
+        screenMode_ = true;
+        sceneMode_ = false;
+        selectedMonitor_ = item.index;
+        if (audioMode_ == 0) audioMode_ = 1;
+    } else if (item.kind == 1) {
+        if (item.index < 0 || item.index >= (int)windows_.size()) return;
+        screenMode_ = false;
+        sceneMode_ = false;
+        selectedWindow_ = windows_[item.index].hwnd;
+    } else {
+        screenMode_ = false;
+        sceneMode_ = true;
+    }
+    SaveSettings();
+    UpdateStatusText();
+    OpenSourceMenu(false);
+    if (item.kind == 2) {
+        view_ = View::Scene;
+        OnViewChanged();
+    } else {
+        Layout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void App::OnViewChanged() {
+    sourceMenuOpen_ = false;
+    settingsOpen_ = false;
+    // Snap the flyouts shut instead of letting them slide out over the new
+    // view: the closing panel used to stay on top of the scene editor for a
+    // couple of frames and kept swallowing clicks meant for the canvas.
+    menuAnim_.Reset(0.0f);
+    settingsAnim_.Reset(0.0f);
+    hover_ = {};
+    pressed_ = UiId::None;
+    focused_ = view_ == View::Scene ? UiId::Back : UiId::SourceCard;
+    if (view_ == View::Scene) {
+        // The editor only needs the monitor list for the background choice; the
+        // window lists come from the cached scan. Refresh both off the UI thread
+        // so the first menu open never enumerates synchronously.
+        RefreshMonitors();
+        RequestSourceScan(false);
+        UpdatePreview(true);
+    } else {
+        StopPreview();
+        RequestSourceScan(false);
+    }
+    pageT_ = 0.0f;
+    ResizeForView(view_ == View::Scene);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    StartAnimations();
+}
+
+int App::AudioOptionCount() const { return screenMode_ ? 3 : 4; }
+
+int App::AudioOptionMode(int index) const {
+    if (screenMode_) {
+        static const int modes[3] = {1, 3, 2};
+        return (index >= 0 && index < 3) ? modes[index] : 2;
+    }
+    // 0 = app audio, 1 = system, 3 = both, 2 = off.
+    static const int modes[4] = {0, 1, 3, 2};
+    return (index >= 0 && index < 4) ? modes[index] : 2;
+}
+
+SegItem App::AudioSegmentItem(int index) const {
+    int mode = AudioOptionMode(index);
+    switch (mode) {
+    case 0:
+        return {L().audioAppShort, UiId::AudioApp};
+    case 1:
+        return {L().audioSystemShort, UiId::AudioSystem};
+    case 3:
+        return {L().audioBothShort, UiId::AudioBoth};
+    default:
+        return {L().audioNoneShort, UiId::AudioNone};
+    }
+}
+
+int App::AudioSelectedIndex() const {
+    for (int i = 0; i < AudioOptionCount(); ++i) {
+        if (AudioOptionMode(i) == audioMode_) return i;
+    }
+    return 0;
+}
+
+UiId App::AudioUiId(int mode) const {
+    return mode == 0   ? UiId::AudioApp
+           : mode == 1 ? UiId::AudioSystem
+           : mode == 3 ? UiId::AudioBoth
+                       : UiId::AudioNone;
+}
+
+void App::SetupDemoData() {
+    // Neutral, made-up sources so the README screenshots never expose the
+    // window titles of whoever generated them.
+    auto makeIcon = [](const Color& bg, const wchar_t* letter) {
+        auto bitmap = std::make_shared<Bitmap>(64, 64, PixelFormat32bppARGB);
+        Graphics g(bitmap.get());
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        g.Clear(Color(0, 0, 0, 0));
+        FillRound(g, RectF(0, 0, 64, 64), 14.0f, bg);
+        FontFamily family(L"Segoe UI");
+        Font font(&family, 34.0f, FontStyleBold, UnitPixel);
+        SolidBrush brush(Rgb(255, 255, 255));
+        StringFormat format;
+        format.SetAlignment(StringAlignmentCenter);
+        format.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(letter, -1, &font, RectF(0, 0, 64, 64), &format, &brush);
+        return bitmap;
+    };
+
+    struct DemoWindow {
+        const wchar_t* title;
+        const wchar_t* process;
+        Color color;
+        const wchar_t* letter;
+    };
+    const DemoWindow demos[] = {
+        {L"Untitled - Notepad", L"notepad", Rgb(43, 124, 211), L"N"},
+        {L"YouTube - Microsoft Edge", L"msedge", Rgb(26, 155, 215), L"E"},
+        {L"Documents - File Explorer", L"explorer", Rgb(232, 166, 0), L"F"},
+        {L"Q4 Report - PowerPoint", L"POWERPNT", Rgb(210, 71, 38), L"P"},
+    };
+
+    windows_.clear();
+    for (int i = 0; i < (int)_countof(demos); ++i) {
+        AppWindow window;
+        window.hwnd = (HWND)(uintptr_t)(0xEC0000 + i + 1);
+        window.pid = 4000 + i;
+        window.title = demos[i].title;
+        window.process = demos[i].process;
+        window.icon = makeIcon(demos[i].color, demos[i].letter);
+        windows_.push_back(std::move(window));
+    }
+    selectedWindow_ = windows_.front().hwnd;
+    screenMode_ = false;
+    sceneMode_ = false;
+    audioMode_ = 0;
+    folder_ = L"D:\\Recordings";
 }
 
 int RunHeadless(int argc, wchar_t** argv) {
@@ -5003,6 +5789,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
     bool previewHudPaused = false;
     bool previewDemo = false;
     int previewTheme = 0;
+    bool previewRecording = false;
     int previewLang = 0;
     Tab previewTab = Tab::Record;
     for (int i = 1; i < argc; ++i) {
@@ -5015,6 +5802,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
             previewHudPath = argv[++i];
         } else if (!_wcsicmp(arg.c_str(), L"--preview-hud-paused")) {
             previewHudPaused = true;
+        } else if (!_wcsicmp(arg.c_str(), L"--preview-recording")) {
+            previewRecording = true;
         } else if (!_wcsicmp(arg.c_str(), L"--preview-demo")) {
             previewDemo = true;
         } else if (!_wcsicmp(arg.c_str(), L"--preview-theme") && i + 1 < argc) {
@@ -5029,6 +5818,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
             std::wstring value = argv[++i];
             if (!_wcsicmp(value.c_str(), L"settings")) previewTab = Tab::Settings;
             else if (!_wcsicmp(value.c_str(), L"scene")) previewTab = Tab::Scene;
+            else if (!_wcsicmp(value.c_str(), L"menu")) previewTab = Tab::Menu;
         }
     }
 
@@ -5061,7 +5851,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
         App app;
         Lang lang = previewLang == 1 ? Lang::Vi : (previewLang == 2 ? Lang::En : Lang::Vi);
         result = (SUCCEEDED(app.Create(instance, SW_HIDE)) &&
-                  app.SavePreview(previewPath, previewTheme, lang, previewTab, previewDemo))
+                  app.SavePreview(previewPath, previewTheme, lang, previewTab, previewDemo,
+                                   previewRecording))
                      ? 0
                      : 1;
     } else {
@@ -5076,14 +5867,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
     }
 
     if (argv) LocalFree(argv);
+    ClearWindowCaches();
     if (SUCCEEDED(mf)) MFShutdown();
     if (gdiToken) GdiplusShutdown(gdiToken);
     winrt::uninit_apartment();
     return result;
 }
-
-
-
-
-
-

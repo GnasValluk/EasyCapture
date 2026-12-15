@@ -116,6 +116,16 @@ struct Strings {
     const wchar_t* closeToTrayHint;
     const wchar_t* trayBalloonTitle;
     const wchar_t* trayBalloonText;
+
+    // Compact launcher (1.4.0 redesign).
+    const wchar_t* sourcesTitle;
+    const wchar_t* layersTitle;
+    const wchar_t* noLayerSelected;
+    const wchar_t* livePreview;
+    const wchar_t* audioAppShort;
+    const wchar_t* audioSystemShort;
+    const wchar_t* audioBothShort;
+    const wchar_t* audioNoneShort;
 };
 
 inline const Strings kStringsVi = {
@@ -165,7 +175,7 @@ inline const Strings kStringsVi = {
     L"Hiện thanh điều khiển nhỏ để tạm dừng, tiếp tục hoặc dừng.",
     L"Giới thiệu",
     L"EasyCapture %s",
-    L"F9 quay / dừng  ·  F8 tạm dừng / tiếp tục",
+    L"F9 quay / dừng  ·  F8 tạm dừng  ·  Ctrl+Alt+E mở app",
     L"Mở tệp log",
     L"Xong",
     L"%u × %u  ·  ~%u Mbps",
@@ -224,6 +234,15 @@ inline const Strings kStringsVi = {
     L"Tránh lỡ tay tắt mất bản quay. Thoát hẳn bằng menu của biểu tượng khay.",
     L"EasyCapture vẫn đang chạy",
     L"Ứng dụng thu nhỏ xuống khay. Mở lại từ biểu tượng cạnh đồng hồ.",
+
+    L"Nguồn quay",
+    L"Các lớp",
+    L"Chọn một lớp để chỉnh sửa.",
+    L"Xem trước trực tiếp",
+    L"Ứng dụng",
+    L"Hệ thống",
+    L"Cả hai",
+    L"Tắt",
 };
 
 inline const Strings kStringsEn = {
@@ -273,7 +292,7 @@ inline const Strings kStringsEn = {
     L"Shows a small control bar to pause, resume or stop.",
     L"About",
     L"EasyCapture %s",
-    L"F9 start / stop  ·  F8 pause / resume",
+    L"F9 start / stop  ·  F8 pause  ·  Ctrl+Alt+E open app",
     L"Open log",
     L"Done",
     L"%u × %u  ·  ~%u Mbps",
@@ -332,6 +351,15 @@ inline const Strings kStringsEn = {
     L"Keeps a recording safe from an accidental close. Quit from the tray menu.",
     L"EasyCapture is still running",
     L"The app is in the notification area. Open it from the tray icon.",
+
+    L"Sources",
+    L"Layers",
+    L"Select a layer to edit it.",
+    L"Live preview",
+    L"App",
+    L"System",
+    L"Both",
+    L"Off",
 };
 
 inline const Strings& LocalizedStrings(Lang lang) {

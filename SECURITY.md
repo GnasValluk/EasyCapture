@@ -1,51 +1,53 @@
-# Bảo mật
+# Security · Bảo mật
 
-## Phiên bản được hỗ trợ
+[English](#english) · [Tiếng Việt](#tiếng-việt)
+
+---
+
+## English
+
+### Supported versions
+
+| Version | Supported |
+| --- | --- |
+| 1.2.x | ✅ |
+| < 1.2 | ❌ |
+
+Security fixes land in the latest release only.
+
+### Reporting a vulnerability
+
+**Do not open a public issue.** Report privately through **GitHub Security Advisories** (repo → *Security* → *Report a vulnerability*) or email **GnasValluk@outlook.com** with the subject `[EasyCapture] Security`.
+
+Include the EasyCapture and Windows versions, reproduction steps, estimated impact, and a suggested fix if you have one. We acknowledge within **72 hours** and aim to ship a fix within **30 days**, depending on severity. Credit is given on request.
+
+### Scope
+
+EasyCapture runs fully local: no servers, no telemetry, no network calls. It captures only while the user starts a recording. Config lives in `%LOCALAPPDATA%\EasyCapture\settings.ini`; the log in `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` may contain folder paths, window titles and error codes — review it before sharing.
+
+Out of scope: video quality, audio sync, and third-party screen-protection/DRM behaviour.
+
+---
+
+## Tiếng Việt
+
+### Phiên bản được hỗ trợ
 
 | Phiên bản | Được hỗ trợ |
-| --------- | ----------- |
-| 1.1.x     | ✅          |
-| < 1.1     | ❌          |
+| --- | --- |
+| 1.2.x | ✅ |
+| < 1.2 | ❌ |
 
-Chúng tôi chỉ sửa lỗi bảo mật trên bản phát hành mới nhất.
+Chỉ bản phát hành mới nhất nhận bản sửa bảo mật.
 
-## Báo cáo lỗ hổng
+### Báo cáo lỗ hổng
 
-**Vui lòng không mở issue công khai cho lỗ hổng bảo mật.**
+**Không mở issue công khai.** Báo riêng qua **GitHub Security Advisories** (repo → *Security* → *Report a vulnerability*) hoặc email **GnasValluk@outlook.com**, tiêu đề `[EasyCapture] Security`.
 
-Hãy báo cáo riêng qua một trong hai cách:
+Ghi rõ phiên bản EasyCapture và Windows, các bước tái hiện, tác động ước tính và cách khắc phục đề xuất (nếu có). Chúng tôi phản hồi trong **72 giờ** và cố gắng phát hành bản sửa trong **30 ngày**, tuỳ mức độ. Ghi công theo yêu cầu.
 
-1. **GitHub Security Advisories** (khuyến nghị): vào tab **Security** của repo →
-   **Report a vulnerability**.
-2. **Email**: `GnasValluk@outlook.com` với tiêu đề `[EasyCapture] Security`.
+### Phạm vi
 
-Trong báo cáo, cố gắng ghi rõ:
+EasyCapture chạy hoàn toàn cục bộ: không máy chủ, không telemetry, không gọi mạng. Chỉ ghi khi người dùng bắt đầu. Cấu hình tại `%LOCALAPPDATA%\EasyCapture\settings.ini`; log tại `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` có thể chứa đường dẫn, tiêu đề cửa sổ và mã lỗi — kiểm tra trước khi chia sẻ.
 
-- Phiên bản EasyCapture và phiên bản Windows.
-- Các bước tái hiện, kèm ảnh/video/log nếu có.
-- Tác động ước tính (ví dụ: ghi đè tệp, leo thang quyền, lộ dữ liệu).
-- Cách khắc phục đề xuất (nếu bạn có).
-
-Chúng tôi sẽ xác nhận trong vòng **72 giờ** và cố gắng phát hành bản sửa trong
-vòng **30 ngày**, tùy mức độ nghiêm trọng. Bạn sẽ được ghi công trong bản phát
-hành nếu muốn.
-
-## Phạm vi
-
-EasyCapture là ứng dụng desktop chạy hoàn toàn cục bộ:
-
-- Không có máy chủ, không có telemetry, không gửi dữ liệu ra ngoài.
-- Chỉ ghi màn hình/âm thanh khi người dùng bấm bắt đầu.
-- Cấu hình lưu tại `%LOCALAPPDATA%\EasyCapture\settings.ini`.
-- Log tại `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` có thể chứa đường dẫn
-  thư mục, tiêu đề cửa sổ và mã lỗi. Hãy kiểm tra trước khi chia sẻ công khai.
-
-Các vấn đề sau **không** thuộc phạm vi bảo mật: chất lượng video, đồng bộ âm
-thanh, hoặc hành vi của tính năng bảo vệ màn hình/DRM của bên thứ ba.
-
-## English summary
-
-Please report vulnerabilities privately through GitHub Security Advisories or
-`GnasValluk@outlook.com`. Do not open a public issue. Supported version: 1.1.x.
-EasyCapture is fully local (no telemetry, no network calls) and only captures
-when the user starts a recording.
+Không thuộc phạm vi: chất lượng video, đồng bộ âm thanh, hành vi bảo vệ màn hình/DRM của bên thứ ba.

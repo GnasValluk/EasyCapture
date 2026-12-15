@@ -1,3 +1,22 @@
+# Code of Conduct · Quy tắc ứng xử
+
+[English](#contributor-covenant-code-of-conduct) · [Tiếng Việt](#tiếng-việt-tóm-tắt)
+
+## Tiếng Việt (tóm tắt)
+
+EasyCapture là cộng đồng mở, thân thiện với mọi người, không phân biệt tuổi tác, ngoại hình, khuyết tật, dân tộc, giới tính, kinh nghiệm, tôn giáo hay xu hướng tính dục.
+
+- Tôn trọng, lịch sự và tiếp nhận góp ý một cách thiện chí.
+- Không quấy rối, xúc phạm, khiêu khích hay công kích cá nhân.
+- Không công bố thông tin riêng tư của người khác khi chưa được phép.
+- Hành vi không phù hợp có thể bị nhắc nhở, cảnh báo hoặc cấm tham gia.
+
+Báo cáo vi phạm tới **GnasValluk@outlook.com**; mọi báo cáo được xử lý kín đáo và công bằng.
+
+Bản đầy đủ dưới đây là Contributor Covenant 2.1 (tiếng Anh) — bản có hiệu lực chính thức.
+
+---
+
 # Contributor Covenant Code of Conduct
 
 ## Our Pledge

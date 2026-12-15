@@ -21,7 +21,7 @@ namespace {
 const wchar_t* kClassName = L"EasyCaptureMainWindow";
 const wchar_t* kHudClassName = L"EasyCaptureHudWindow";
 const wchar_t* kWindowTitle = L"EasyCapture";
-const wchar_t* kVersion = L"1.1.0";
+const wchar_t* kVersion = L"1.2.0";
 
 constexpr int kHotkeyToggle = 1;
 constexpr int kHotkeyPause = 2;
@@ -164,7 +164,7 @@ bool SystemUsesDarkTheme() {
 
 Color BrandAccent(bool dark) {
     // Tied to the icon gradient so the window and the logo look like one app.
-    return dark ? Rgb(139, 148, 255) : Rgb(79, 91, 213);
+    return dark ? Rgb(167, 139, 250) : Rgb(124, 58, 237);
 }
 
 Theme MakeTheme(bool dark, Color accent) {
@@ -2913,10 +2913,13 @@ LRESULT App::HandleHudMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 
 bool App::SavePreview(const std::wstring& path, int forcedTheme, Lang forcedLang, Tab tab,
                       bool demo) {
-    if (forcedTheme == 1)
+    if (forcedTheme == 1) {
+        themeMode_ = ThemeMode::Light;
         theme_ = MakeTheme(false, BrandAccent(false));
-    else if (forcedTheme == 2)
+    } else if (forcedTheme == 2) {
+        themeMode_ = ThemeMode::Dark;
         theme_ = MakeTheme(true, BrandAccent(true));
+    }
     lang_ = forcedLang;
     tab_ = tab;
     if (demo) {

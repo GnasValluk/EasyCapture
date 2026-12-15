@@ -1,182 +1,94 @@
 <p align="center">
-  <img src="docs/icon.png" width="88" height="88" alt="EasyCapture">
+  <img src="docs/icon.png" width="96" height="96" alt="EasyCapture">
 </p>
 
 <h1 align="center">EasyCapture</h1>
 
 <p align="center">
-  <b>Quay màn hình và âm thanh ứng dụng trên Windows — gọn, nhanh, không watermark.</b>
+  <b>Screen, window and app-audio recorder for Windows.</b><br>
+  <sub>Ghi màn hình, cửa sổ và âm thanh ứng dụng trên Windows — gọn nhẹ, không watermark.</sub>
 </p>
 
 <p align="center">
+  <a href="https://github.com/GnasValluk/EasyCapture/releases"><img alt="Download" src="https://img.shields.io/badge/download-latest-7C3AED"></a>
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows11&logoColor=white">
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white">
-  <img alt="Giấy phép Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue">
-  <img alt="Phiên bản 1.1.0" src="https://img.shields.io/badge/version-1.1.0-5B6CFF">
+  <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue">
+  <img alt="Version 1.2.0" src="https://img.shields.io/badge/version-1.2.0-7C3AED">
 </p>
 
 <p align="center">
-  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="620" alt="Giao diện EasyCapture — tab Quay"></a>
+  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="620" alt="EasyCapture — Record tab"></a>
 </p>
 
-EasyCapture là ứng dụng desktop nhỏ gọn (một file `.exe`, không cần cài đặt), tập
-trung vào đúng nhu cầu: **quay một cửa sổ ứng dụng cụ thể — kể cả khi cửa sổ đó bị
-che khuất — và thu âm thanh riêng của ứng dụng đó, kể cả khi đã tắt âm lượng tổng
-của máy.** Giao diện hai tab như Snipping Tool: chọn nguồn, bấm quay, xong.
+<p align="center"><a href="#english">English</a> · <a href="#tiếng-việt">Tiếng Việt</a></p>
 
-- 🎬 **Quay toàn màn hình hoặc một cửa sổ** bằng Windows Graphics Capture (WGC).
-- 🔊 **Tiếng ứng dụng hoặc tiếng hệ thống**, video H.264 + AAC trong MP4.
-- ⏸️ **Tạm dừng / tiếp tục** — thời gian tạm dừng bị loại khỏi cả video lẫn âm thanh.
-- 🟣 **Thanh điều khiển nhỏ khi quay** (đồng hồ, chấm đỏ nhấp nháy, tạm dừng, dừng)
-  và **không bao giờ xuất hiện trong video**.
-- 🌗 **Chủ đề Hệ thống / Sáng / Tối**, **Tiếng Việt / English**.
-- ⌨️ Phím tắt toàn cục **F9** (quay/dừng), **F8** (tạm dừng/tiếp tục).
-- 🚫 Không quảng cáo, không tài khoản, không telemetry.
-
-## Ảnh giao diện
-
-| Quay — sáng | Cài đặt — sáng |
+| Record / Quay — light | Settings / Cài đặt — light |
 | --- | --- |
-| ![Tab Quay, giao diện sáng](docs/screenshot.png) | ![Tab Cài đặt, giao diện sáng](docs/settings.png) |
+| ![Record, light](docs/screenshot.png) | ![Settings, light](docs/settings.png) |
 
-| Quay — tối | Cài đặt — tối |
+| Record / Quay — dark | Settings / Cài đặt — dark |
 | --- | --- |
-| ![Tab Quay, giao diện tối](docs/screenshot-dark.png) | ![Tab Cài đặt, giao diện tối](docs/settings-dark.png) |
-
-Thanh điều khiển khi quay (HUD):
+| ![Record, dark](docs/screenshot-dark.png) | ![Settings, dark](docs/settings-dark.png) |
 
 <p>
-  <img src="docs/hud.png" width="300" alt="HUD đang quay: chấm đỏ, đồng hồ, tạm dừng, dừng">
-  <img src="docs/hud-paused.png" width="300" alt="HUD đang tạm dừng: chấm vàng, nút tiếp tục, dừng">
+  <img src="docs/hud.png" width="300" alt="HUD recording">
+  <img src="docs/hud-paused.png" width="300" alt="HUD paused">
 </p>
 
-> HUD luôn nổi trên cùng, kéo được bằng chuột, và được loại khỏi mọi API chụp màn
-> hình bằng `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` — nên video quay ra
-> sạch, không dính nút bấm hay đồng hồ.
+---
 
-## Tính năng
+## English
 
-- **Nguồn quay**
-  - **Toàn bộ màn hình**: chọn màn hình cụ thể (hỗ trợ nhiều màn hình), quay ở độ
-    phân giải gốc.
-  - **Cửa sổ ứng dụng**: WGC vẫn quay đúng nội dung khi cửa sổ bị cửa sổ khác che,
-    khi bạn alt-tab sang app khác, hoặc khi app ở chế độ borderless/maximized.
-  - Cửa sổ đích đóng → tự dừng và lưu video, kèm thông báo.
-- **Âm thanh**
-  - `Tiếng ứng dụng` — thu riêng tiếng của cửa sổ đã chọn (và các tiến trình con)
-    bằng WASAPI *process loopback*; không lẫn tiếng app khác và vẫn thu được khi
-    âm lượng tổng đang tắt.
-  - `Toàn hệ thống` — thu mọi âm thanh phát ra loa (WASAPI loopback).
-  - `Tắt`.
-  - Khi quay toàn màn hình, chỉ có `Toàn hệ thống` / `Tắt` (không có tiến trình đích).
-- **Tạm dừng / tiếp tục** mà không tạo khoảng lặng: mốc thời gian video, đồng hồ
-  âm thanh và frame cuối đều được dời đúng bằng thời gian đã tạm dừng.
-- **HUD khi quay**: chấm đỏ nhấp nháy, đồng hồ `mm:ss` (hoặc `h:mm:ss`), nút
-  tạm dừng/tiếp tục và nút dừng. Không chiếm focus, không hiện trong Alt-Tab.
-- **Giao diện**
-  - Hai tab **Quay** / **Cài đặt**, bố cục theo Snipping Tool.
-  - Chủ đề **Hệ thống / Sáng / Tối**; màu nhấn cố định đồng bộ với logo.
-  - **Tiếng Việt / English** (mặc định theo ngôn ngữ Windows).
-  - Hỗ trợ DPI (125 %, 150 %…), điều hướng bằng bàn phím, focus ring.
-- **Ghi hình**: 30/60 FPS, chất lượng `Chuẩn`/`Cao`, bitrate tự tính theo độ phân
-  giải (bội số 100 kbps, kẹp 3–90 Mbps).
-- **Tự thu nhỏ khi bắt đầu quay** để cửa sổ chính không lọt vào video (tuỳ chọn).
-- **Kiểm tra thư mục lưu** trước khi quay: nếu không ghi được (ví dụ *Controlled
-  folder access*), báo ngay thay vì tạo file lỗi.
-- **Chế độ dòng lệnh** để tự động hoá/kiểm thử.
+**EasyCapture** is a portable Windows 10/11 recorder (one `.exe`, no install) for a single app window or a full display, with app-only or system audio — even when the window is covered or the system volume is muted. Built with C++20, Windows Graphics Capture, WASAPI and Media Foundation (H.264 + AAC → MP4).
 
-## Yêu cầu hệ thống
+### Highlights
 
-| Thành phần | Yêu cầu |
+- **Source**: full display (multi-monitor, native resolution) or one app window; recording continues while the window is covered.
+- **Audio**: app-only (WASAPI process loopback, works with the system muted) or system audio; optional `Off`.
+- **Pause / resume**: paused time is removed from video, audio and timer.
+- **HUD**: small always-on-top bar with timer and controls. Excluded from capture (`WDA_EXCLUDEFROMCAPTURE`), so it never appears in the video.
+- **Interface**: two tabs like Snipping Tool, System / Light / Dark theme, Vietnamese / English, DPI-aware, keyboard navigation.
+- **Hotkeys**: `F9` start/stop, `F8` pause/resume (global).
+- **Recording**: 30 / 60 FPS, Standard / High quality, adaptive bitrate.
+- **Private by design**: no account, no ads, no telemetry.
+
+### Download
+
+Grab `EasyCapture.exe` from [**Releases**](https://github.com/GnasValluk/EasyCapture/releases) and run it. The binary is unsigned, so SmartScreen may warn once: **More info → Run anyway**.
+
+### Usage
+
+1. Open **Record** and pick **All screens** or **App window** (refresh the list if needed).
+2. Choose the audio source.
+3. Click **Start recording** or press `F9`.
+4. Pause/resume from the HUD or `F8`; stop from the HUD or `F9`.
+5. Saved as `EasyCapture_YYYYMMDD_HHMMSS.mp4`; **Open folder** reveals the file.
+
+| Key | Action |
 | --- | --- |
-| Hệ điều hành | Windows 10 2004+ hoặc Windows 11 (khuyến nghị Windows 11) |
-| Quay cửa sổ (WGC) | Windows 10 1903+ |
-| Âm thanh riêng của ứng dụng | Windows 11, hoặc Windows 10 build **20348+** |
-| Loại bỏ HUD khỏi video | Windows 10 2004+ (bản cũ hơn sẽ làm HUD thành ô đen trong video) |
-| Chạy | Không cần cài đặt, không cần .NET; build tĩnh `/MT` |
+| `F9` | Start / stop (global) |
+| `F8` | Pause / resume (global) |
+| `Tab` / `Shift+Tab`, arrows, `Space` | Navigate and change controls |
 
-## Tải và chạy
+### Settings & files
 
-Tải `EasyCapture.exe` mới nhất ở trang
-[**Releases**](https://github.com/GnasValluk/EasyCapture/releases) rồi chạy trực
-tiếp (portable, không cần cài).
+Settings: theme, language, audio, FPS, quality, save folder, minimize on start.
+Default folder: `%USERPROFILE%\Videos\EasyCapture` (falls back to `%USERPROFILE%\EasyCapture`, then `%LOCALAPPDATA%\EasyCapture\Videos`).
+Config: `%LOCALAPPDATA%\EasyCapture\settings.ini` · Log: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log`.
 
-> File phát hành chưa ký số nên Windows SmartScreen có thể cảnh báo lần đầu. Chọn
-> **More info → Run anyway**, hoặc tự build từ mã nguồn bên dưới.
-
-## Sử dụng
-
-1. Mở tab **Quay**.
-2. Chọn **Toàn bộ màn hình** hoặc **Cửa sổ ứng dụng**.
-3. Với cửa sổ: chọn cửa sổ trong danh sách (bấm **Làm mới** nếu app vừa mở). Danh
-   sách chỉ hiện cửa sổ đang mở, không bị thu nhỏ.
-4. Chọn **âm thanh** ngay trên tab Quay (FPS, chất lượng và thư mục lưu nằm trong
-   **Cài đặt**).
-5. Bấm **Bắt đầu quay** hoặc nhấn **F9**. Cửa sổ chính tự thu nhỏ (nếu bật tuỳ chọn).
-6. Dùng HUD hoặc phím tắt để **tạm dừng/tiếp tục** và **dừng**. Video được lưu với
-   tên `EasyCapture_YYYYMMDD_HHMMSS.mp4`.
-7. Bấm **Mở thư mục** để mở thư mục và chọn sẵn file vừa quay.
-
-### Phím tắt
-
-| Phím | Tác dụng |
-| --- | --- |
-| `F9` | Bắt đầu / dừng quay (toàn cục, kể cả khi cửa sổ đang thu nhỏ) |
-| `F8` | Tạm dừng / tiếp tục (toàn cục) |
-| `Tab` / `Shift+Tab` | Di chuyển focus giữa các nhóm điều khiển |
-| `←` `→` | Chọn tab, đổi chủ đề/ngôn ngữ, FPS, chất lượng |
-| `↑` `↓` | Chọn cửa sổ/màn hình hoặc đổi tuỳ chọn âm thanh |
-| `Space` / `Enter` | Kích hoạt điều khiển đang focus |
-
-### Cài đặt
-
-| Mục | Nội dung |
-| --- | --- |
-| **Giao diện → Chủ đề** | Hệ thống, Sáng, Tối |
-| **Giao diện → Ngôn ngữ** | Tiếng Việt, English |
-| **Ghi hình → Âm thanh** | Tiếng ứng dụng, Toàn hệ thống, Tắt |
-| **Ghi hình → Tốc độ khung hình** | 30 FPS, 60 FPS |
-| **Ghi hình → Chất lượng** | Chuẩn, Cao |
-| **Ghi hình → Thư mục lưu** | Chọn thư mục bất kỳ có quyền ghi |
-| **Ghi hình → Thu nhỏ khi bắt đầu quay** | Bật/tắt |
-| **Giới thiệu** | Phiên bản, phím tắt, mở file log |
-
-Mọi thay đổi được lưu ngay vào `%LOCALAPPDATA%\EasyCapture\settings.ini`.
-
-### Nơi lưu dữ liệu
-
-- **Video mặc định**: `%USERPROFILE%\Videos\EasyCapture`.
-- Nếu Windows/Defender chặn ghi vào Videos (ví dụ bật *Controlled folder access*),
-  app tự chuyển sang `%USERPROFILE%\EasyCapture`, rồi `%LOCALAPPDATA%\EasyCapture\Videos`.
-  Bạn luôn có thể chọn thư mục khác trong **Cài đặt**.
-- **Cấu hình**: `%LOCALAPPDATA%\EasyCapture\settings.ini`.
-- **Log**: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log`.
-
-## Chế độ dòng lệnh
+### Command line
 
 ```bat
 EasyCapture.exe --record --source window --hwnd 0x00123456 --audio app --pid 1234 ^
                 --fps 60 --quality high --seconds 5 --out D:\test.mp4
 ```
 
-- `--source window|screen`, `--hwnd <hex>`, `--monitor <index>`
-- `--audio app|system|none`, `--pid <pid>` (mặc định lấy pid của cửa sổ)
-- `--fps 30|60`, `--quality high|std`, `--seconds <n>`, `--out <file.mp4>`
+Flags: `--source window|screen`, `--hwnd <hex>`, `--monitor <index>`, `--audio app|system|none`, `--pid <pid>`, `--fps 30|60`, `--quality high|std`, `--seconds <n>`, `--out <file.mp4>`.
 
-Chế độ này không mở giao diện, phù hợp cho kiểm thử tự động.
+### Build
 
-Các cờ dành cho phát triển tài liệu (không mở cửa sổ):
-
-```bat
-EasyCapture.exe --preview out.png --preview-theme dark --preview-tab settings --preview-lang vi --preview-demo
-EasyCapture.exe --preview-hud hud.png --preview-lang vi
-EasyCapture.exe --preview-hud hud-paused.png --preview-lang vi --preview-hud-paused
-```
-
-## Build từ mã nguồn
-
-Cần **Visual Studio 2022 Build Tools** với workload *Desktop development with C++*
-(MSVC v143 + Windows SDK 10). Sau đó:
+Requires **Visual Studio 2022 Build Tools** with *Desktop development with C++*.
 
 ```bat
 git clone https://github.com/GnasValluk/EasyCapture.git
@@ -185,101 +97,101 @@ build.cmd
 bin\EasyCapture.exe
 ```
 
-`build.cmd` tự tìm MSVC qua `vswhere`. Nếu bạn cài ở vị trí khác, đặt biến `VCVARS`:
+Set `VCVARS` to `vcvars64.bat` if Build Tools are installed elsewhere. Regenerate the icon with `tools\make-icon.ps1` and run `tools\smoke.ps1` for the smoke test (needs `ffmpeg`/`ffprobe`).
 
-```bat
-set VCVARS=C:\duong\dan\VC\Auxiliary\Build\vcvars64.bat
-build.cmd
-```
+### Requirements
 
-### Smoke test
-
-```bat
-powershell -ExecutionPolicy Bypass -File tools\smoke.ps1
-```
-
-Script build app, mở Notepad, quay cửa sổ đó 3 giây kèm âm thanh ứng dụng rồi kiểm
-tra MP4 bằng `ffprobe`. Cần `ffmpeg`/`ffprobe` trong `PATH` và desktop đang mở khoá.
-
-### Biểu tượng ứng dụng
-
-`src\icon.ico` và ảnh xem trước `src\icon_preview.png` được sinh bằng script:
-
-```bat
-powershell -ExecutionPolicy Bypass -File tools\make-icon.ps1
-```
-
-Script vẽ vector ở độ phân giải siêu mẫu rồi hạ mẫu, xuất đủ 10 kích thước
-(16–256 px). Thêm `-Sheet` để xuất ảnh so sánh các phương án, hoặc `-Variant A|B|C`
-để chọn phong cách khác. Nhớ chạy lại `build.cmd` sau khi đổi icon.
-
-### Cấu trúc mã nguồn
-
-| File | Nội dung |
+| Component | Minimum |
 | --- | --- |
-| `src/main.cpp` | Giao diện GDI+, HUD, hit-testing, luồng quay, chế độ dòng lệnh |
-| `src/l10n.h` | Toàn bộ chuỗi giao diện tiếng Việt + tiếng Anh |
-| `src/recorder.cpp` | Ghép video/audio, tạm dừng, đồng bộ mốc thời gian, frame cuối |
-| `src/wgc.cpp` | Windows Graphics Capture (cửa sổ / màn hình) |
-| `src/audio.cpp` | WASAPI loopback hệ thống + process loopback |
-| `src/mfwriter.cpp` | Media Foundation SinkWriter (H.264/AAC → MP4) |
-| `src/d3d.cpp` | Thiết bị D3D11 và bộ chuyển đổi khung hình |
-| `src/winlist.cpp` | Liệt kê cửa sổ, icon, màn hình |
-| `src/util.cpp` | Tiện ích, đường dẫn, log |
-| `tools/make-icon.ps1` | Sinh icon đa kích thước |
-| `tools/smoke.ps1` | Smoke test tự động |
+| OS | Windows 10 2004+ / Windows 11 |
+| Window capture | Windows 10 1903+ |
+| App-only audio | Windows 11 or Windows 10 build 20348+ |
+| HUD excluded from capture | Windows 10 2004+ |
 
-## Giới hạn đã biết
+### Known limitations
 
-- **Cửa sổ đang thu nhỏ**: WGC không cập nhật nội dung, khung hình sẽ đứng yên. Hãy
-  để cửa sổ hiển thị (có thể bị che) khi quay.
-- **Game fullscreen độc quyền**: WGC có thể trả về khung đen vì cửa sổ không đi qua
-  DWM. Dùng **Borderless / Windowed fullscreen**, hoặc quay **Toàn bộ màn hình**.
-- Nội dung có bảo vệ DRM (Netflix, một số app UWP) sẽ bị đen — giới hạn của Windows.
-- Một số app UWP vẽ nội dung ở tiến trình/cửa sổ con: chọn đúng cửa sổ hiển thị nội
-  dung chính.
-- Chưa có dấu thời gian trên video, chưa quay webcam/micro, chưa xuất GIF.
+- Minimized windows freeze (WGC does not render hidden content); the window may be covered.
+- Exclusive-fullscreen games and DRM content can appear black — use borderless mode or full-screen recording.
+- No webcam, microphone, GIF export or on-video timestamp.
 
-## Xử lý sự cố
-
-- **Không lưu được video**: kiểm tra quyền ghi thư mục; nếu bật *Controlled folder
-  access*, cho phép `EasyCapture.exe`.
-- **Không thu được tiếng ứng dụng**: cần Windows 11 hoặc Windows 10 build 20348+;
-  app phải đang phát âm thanh; thử `Toàn hệ thống`.
-- **Video đen**: xem *Giới hạn đã biết* (fullscreen độc quyền, DRM, cửa sổ thu nhỏ).
-- **HUD biến mất khi thu nhỏ cửa sổ chính**: đã sửa ở 1.1.0 — HUD là cửa sổ topmost
-  độc lập, không bị ẩn theo cửa sổ chính.
-- Log chi tiết: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log` (mở nhanh từ **Cài đặt →
-  Mở tệp log**).
-
-## Đóng góp
-
-Mọi đóng góp đều được hoan nghênh. Đọc [CONTRIBUTING.md](CONTRIBUTING.md) trước khi
-mở PR, tuân theo [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), và báo lỗ hổng bảo mật
-riêng theo [SECURITY.md](SECURITY.md).
-
-## Giấy phép
-
-Phát hành dưới [Apache License 2.0](LICENSE). Bạn được dùng, sửa và phân phối lại,
-kể cả cho mục đích thương mại, miễn là giữ thông báo bản quyền và giấy phép.
+Support and guidelines: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Licensed under [Apache-2.0](LICENSE).
 
 ---
 
-## English
+## Tiếng Việt
 
-**EasyCapture** is a lightweight, portable screen & app-audio recorder for Windows
-10/11, built with C++20, Windows Graphics Capture, WASAPI and Media Foundation.
+**EasyCapture** là ứng dụng desktop nhỏ gọn cho Windows 10/11 (một file `.exe`, không cần cài) để quay một cửa sổ hoặc toàn màn hình, kèm âm thanh riêng của ứng dụng hoặc âm thanh hệ thống — kể cả khi cửa sổ bị che hoặc đã tắt âm lượng hệ thống. Viết bằng C++20, Windows Graphics Capture, WASAPI và Media Foundation (H.264 + AAC → MP4).
 
-- Record a full display or a single app window (window keeps recording when covered).
-- Record app-only audio (process loopback, works even with the system muted) or
-  system audio.
-- Pause/resume without leaving a gap in the video or audio timeline.
-- Small always-on-top HUD with timer, blinking dot, pause/resume and stop. The HUD
-  is excluded from capture via `WDA_EXCLUDEFROMCAPTURE`, so it never ends up in the
-  recording.
-- Light/dark/system theme, Vietnamese and English UI.
-- Global hotkeys: **F9** start/stop, **F8** pause/resume.
-- Download from [Releases](https://github.com/GnasValluk/EasyCapture/releases),
-  or build with `build.cmd` (Visual Studio 2022 Build Tools, C++ workload).
+### Điểm chính
 
-Licensed under [Apache-2.0](LICENSE).
+- **Nguồn quay**: toàn bộ màn hình (nhiều màn hình, độ phân giải gốc) hoặc một cửa sổ ứng dụng; vẫn quay khi cửa sổ bị che.
+- **Âm thanh**: riêng ứng dụng (WASAPI process loopback, thu được khi tắt âm lượng hệ thống) hoặc toàn hệ thống; có thể tắt.
+- **Tạm dừng / tiếp tục**: thời gian tạm dừng bị loại khỏi video, âm thanh và đồng hồ.
+- **HUD**: thanh nổi nhỏ gọn có đồng hồ và nút điều khiển, bị loại khỏi mọi API chụp màn hình (`WDA_EXCLUDEFROMCAPTURE`) nên không lọt vào video.
+- **Giao diện**: hai tab như Snipping Tool, chủ đề Hệ thống / Sáng / Tối, Tiếng Việt / English, hỗ trợ DPI, điều hướng bàn phím.
+- **Phím tắt**: `F9` quay/dừng, `F8` tạm dừng/tiếp tục (toàn cục).
+- **Ghi hình**: 30 / 60 FPS, chất lượng Chuẩn / Cao, bitrate tự động.
+- **Riêng tư**: không tài khoản, không quảng cáo, không telemetry.
+
+### Tải về
+
+Tải `EasyCapture.exe` tại [**Releases**](https://github.com/GnasValluk/EasyCapture/releases) và chạy trực tiếp. File chưa ký số nên SmartScreen có thể cảnh báo lần đầu: **More info → Run anyway**.
+
+### Cách dùng
+
+1. Mở tab **Quay**, chọn **Toàn bộ màn hình** hoặc **Cửa sổ ứng dụng** (bấm **Làm mới** nếu cần).
+2. Chọn nguồn âm thanh.
+3. Bấm **Bắt đầu quay** hoặc nhấn `F9`.
+4. Tạm dừng/tiếp tục bằng HUD hoặc `F8`; dừng bằng HUD hoặc `F9`.
+5. Video lưu thành `EasyCapture_YYYYMMDD_HHMMSS.mp4`; nút **Mở thư mục** mở nhanh tệp vừa quay.
+
+| Phím | Tác dụng |
+| --- | --- |
+| `F9` | Bắt đầu / dừng (toàn cục) |
+| `F8` | Tạm dừng / tiếp tục (toàn cục) |
+| `Tab` / `Shift+Tab`, mũi tên, `Space` | Di chuyển và đổi điều khiển |
+
+### Cài đặt & tệp
+
+Cài đặt: chủ đề, ngôn ngữ, âm thanh, FPS, chất lượng, thư mục lưu, thu nhỏ khi bắt đầu quay.
+Thư mục mặc định: `%USERPROFILE%\Videos\EasyCapture` (tự chuyển sang `%USERPROFILE%\EasyCapture`, rồi `%LOCALAPPDATA%\EasyCapture\Videos` nếu bị chặn).
+Cấu hình: `%LOCALAPPDATA%\EasyCapture\settings.ini` · Log: `%LOCALAPPDATA%\EasyCapture\EasyCapture.log`.
+
+### Dòng lệnh
+
+```bat
+EasyCapture.exe --record --source window --hwnd 0x00123456 --audio app --pid 1234 ^
+                --fps 60 --quality high --seconds 5 --out D:\test.mp4
+```
+
+Cờ: `--source window|screen`, `--hwnd <hex>`, `--monitor <index>`, `--audio app|system|none`, `--pid <pid>`, `--fps 30|60`, `--quality high|std`, `--seconds <n>`, `--out <file.mp4>`.
+
+### Build
+
+Cần **Visual Studio 2022 Build Tools** với workload *Desktop development with C++*.
+
+```bat
+git clone https://github.com/GnasValluk/EasyCapture.git
+cd EasyCapture
+build.cmd
+bin\EasyCapture.exe
+```
+
+Đặt biến `VCVARS` trỏ tới `vcvars64.bat` nếu Build Tools nằm ở vị trí khác. Sinh lại icon bằng `tools\make-icon.ps1`; chạy `tools\smoke.ps1` để kiểm thử nhanh (cần `ffmpeg`/`ffprobe`).
+
+### Yêu cầu hệ thống
+
+| Thành phần | Mức tối thiểu |
+| --- | --- |
+| Hệ điều hành | Windows 10 2004+ / Windows 11 |
+| Quay cửa sổ | Windows 10 1903+ |
+| Âm thanh riêng ứng dụng | Windows 11 hoặc Windows 10 build 20348+ |
+| Loại HUD khỏi video | Windows 10 2004+ |
+
+### Giới hạn đã biết
+
+- Cửa sổ thu nhỏ không cập nhật khung hình (WGC không vẽ nội dung ẩn); cửa sổ có thể bị che.
+- Game fullscreen độc quyền và nội dung DRM có thể ra màu đen — dùng borderless hoặc quay toàn màn hình.
+- Chưa có webcam, micro, xuất GIF hay dấu thời gian trên video.
+
+Hướng dẫn: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Giấy phép [Apache-2.0](LICENSE).

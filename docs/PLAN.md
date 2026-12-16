@@ -100,6 +100,9 @@ WASAPI mic ──────┘
 
 - [x] Commit `2682fd2`, tag `v1.5.0`, push `main` + tag, tạo GitHub release kèm
       `bin\EasyCapture.exe` và ghi chú song ngữ; cập nhật mục “Phiên bản đang phát hành”.
+- [x] Landing page `docs/index.html` (một tệp tĩnh, song ngữ VI/EN, gallery Sáng/Tối,
+      lightbox, không phụ thuộc ngoài) + bật GitHub Pages từ nhánh `main` thư mục `/docs`.
+      Địa chỉ: https://gnasvalluk.github.io/EasyCapture/
 - [ ] Bắt đầu 1.6.0: RTMPS/Facebook, phát + ghi đồng thời, virtual camera/NDI (theo nhu cầu).
 
 ### Chưa làm (để 1.6.0)
@@ -170,3 +173,8 @@ bin\EasyCapture.exe --preview docs\settings.png --preview-theme light --preview-
 - **2026-12-15**: phát hành 1.5.0 — commit `2682fd2`, tag `v1.5.0`, đã push `main` + tag,
   GitHub release `EasyCapture 1.5.0` kèm `EasyCapture.exe` (1.15 MB).
   https://github.com/GnasValluk/EasyCapture/releases/tag/v1.5.0
+- **2026-12-16**: tạo landing page `docs/index.html` (tĩnh, VI/EN, theme Sáng/Tối cho
+  gallery, lightbox, reveal khi cuộn, tôn trọng `prefers-reduced-motion`, ảnh dùng lại
+  `docs/*.png`), kiểm tra trong trình duyệt (không lỗi console, mọi ảnh tải được, đổi
+  ngôn ngữ/theme OK). Thêm badge Website vào README; commit & push `main`; bật GitHub
+  Pages nguồn `main` / `/docs`.

@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/GnasValluk/EasyCapture/releases"><img alt="Download" src="https://img.shields.io/badge/download-latest-7C3AED"></a>
+  <a href="https://gnasvalluk.github.io/EasyCapture/"><img alt="Website" src="https://img.shields.io/badge/website-live-7C3AED"></a>
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows11&logoColor=white">
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white">
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue">
